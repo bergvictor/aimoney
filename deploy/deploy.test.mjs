@@ -5,6 +5,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -360,4 +361,15 @@ describe("$0 starter briefs for faceless-YouTube + SEO-sites (audit 2026-09-26-r
       assert.ok(brief.includes("Vet / Vet-&-starter, Start, and Win/Lose"), "brief lost its owner-button queue");
     });
   }
+});
+
+describe("verify.sh parses as a shell script (2026-10-16)", () => {
+  // The text checks above all passed while an unquoted `<` in a case pattern
+  // made verify.sh die with a syntax error at its live-revision gate, so the
+  // revision, priority-list and freshness gates never ran (21 Sep to 16 Oct).
+  it("sh -n accepts deploy/verify.sh", (t) => {
+    const r = spawnSync("sh", ["-n", "deploy/verify.sh"], { cwd: ROOT, encoding: "utf8", windowsHide: true });
+    if (r.error && r.error.code === "ENOENT") return t.skip("no sh on PATH");
+    assert.equal(r.status, 0, `verify.sh does not parse: ${r.stderr}`);
+  });
 });

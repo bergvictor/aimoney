@@ -78,7 +78,7 @@ else
       echo "FAIL live-revision: unreachable ($PAGES/release.json)"; FAIL=1; break
     fi
     case "$BODY" in
-      <*|*"<html"*|*"<!DOCTYPE"*)
+      "<"*|*"<html"*|*"<!DOCTYPE"*)
         echo "FAIL live-revision: expected JSON, got an HTML body (edge error page?)"; FAIL=1; break ;;
     esac
     REV="$(printf '%s' "$BODY" | python3 -c "import json,sys; print(json.load(sys.stdin).get('revision',''))" 2>/dev/null || true)"
