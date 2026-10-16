@@ -9,8 +9,10 @@ import { fileURLToPath } from "node:url";
 import worker, { agentMoneyEstimates, buildBriefPrompt, buildClassifyPrompt, exactUrlTarget, flushVerdictWrites, insertBrief, parseBriefJson, parseBriefSkippedIds, runResearch, _resetBriefSkippedForTests } from "./index.js";
 
 describe("manual run disclosure (/run)", () => {
+  // The ideas pass is manual-only since 2026-10-16 (?job=ideas); the default
+  // job is the lead collector, pinned in leads.test.js and below.
   it("202 carries briefs_skipped:true with a reason", async () => {
-    const req = new Request("http://localhost/run", {
+    const req = new Request("http://localhost/run?job=ideas", {
       method: "POST",
       headers: { authorization: "Bearer secret" },
     });
@@ -20,8 +22,28 @@ describe("manual run disclosure (/run)", () => {
     assert.equal(res.status, 202);
     const body = await res.json();
     assert.equal(body.status, "accepted");
+    assert.equal(body.job, "ideas");
     assert.equal(body.briefs_skipped, true);
     assert.ok(body.reason && body.reason.length > 0);
+  });
+
+  it("defaults to the lead collector over every source, or one ?source=", async () => {
+    const post = (q) => worker.fetch(new Request(`http://localhost/run${q}`, { method: "POST", headers: { authorization: "Bearer secret" } }),
+      { ADMIN_TOKEN: "secret", DB: null, AI: null }, { waitUntil(p) { if (p && p.catch) p.catch(() => {}); } });
+    const orig = console.error;
+    console.error = () => {}; // DB: null makes each accepted pass fail fast, by design
+    try {
+      const all = await post("");
+      assert.equal(all.status, 202);
+      assert.deepEqual(await all.json(), { status: "accepted", job: "leads", sources: ["mercor", "alignerr", "userinterviews", "github", "kons", "finn"] });
+      const one = await post("?job=leads&source=kons");
+      assert.equal(one.status, 202);
+      assert.deepEqual((await one.json()).sources, ["kons"]);
+      assert.equal((await post("?source=upwork")).status, 400);
+      assert.equal((await post("?job=everything")).status, 400);
+    } finally {
+      console.error = orig;
+    }
   });
 
   it("still 401s without the admin token", async () => {
@@ -654,9 +676,11 @@ describe("D1-dead cron tick surfaces in worker logs (audit 2026-09-20-round1 F3)
     }
     return logged;
   };
+  // Cron ticks run the lead collector since 2026-10-16 (Mercor's group here);
+  // the D1-death markers they must leave are the same as the old pass's.
   const runTick = async (env) => {
     let waited = null;
-    await worker.scheduled({}, env, { waitUntil(p) { waited = p; } });
+    await worker.scheduled({ cron: "33 */6 * * *" }, env, { waitUntil(p) { waited = p; } });
     await waited;
   };
 
@@ -671,7 +695,7 @@ describe("D1-dead cron tick surfaces in worker logs (audit 2026-09-20-round1 F3)
     assert.ok(logged.some((l) => l.includes("cron-failed")), `tick stayed silent; logged: ${JSON.stringify(logged)}`);
   });
 
-  it("mid-run D1 death (fresh take throws) logs cron-failed after the best-effort finish", async () => {
+  it("mid-run D1 death (the run row cannot be closed) logs cron-failed after the best-effort finish", async () => {
     // Run-open answers so the pass starts; everything after it rejects.
     // Collect is stubbed offline so no source fetch leaves the test.
     const origFetch = globalThis.fetch;
@@ -795,40 +819,43 @@ describe("manual /run failure surfaces in worker logs (audit 2026-09-20-round4 T
     assert.ok(src.indexOf("cron-failed", manualAt) !== -1, "manual catch lost the tail-visible cron-failed marker");
   });
 
-  it("D1-dead manual run still 202s but logs cron-failed like cron", async () => {
-    const rejectingDB = {
-      prepare: () => ({
-        bind: () => ({
-          first: async () => { throw new Error("D1 down"); },
-          all: async () => { throw new Error("D1 down"); },
-          run: async () => { throw new Error("D1 down"); },
+  // Both manual jobs: the ideas pass (?job=ideas) and the default leads pass.
+  for (const query of ["?job=ideas", ""]) {
+    it(`D1-dead manual run (${query || "default leads job"}) still 202s but logs cron-failed like cron`, async () => {
+      const rejectingDB = {
+        prepare: () => ({
+          bind: () => ({
+            first: async () => { throw new Error("D1 down"); },
+            all: async () => { throw new Error("D1 down"); },
+            run: async () => { throw new Error("D1 down"); },
+          }),
         }),
-      }),
-      batch: async () => { throw new Error("D1 down"); },
-    };
-    const adminToken = "test-admin-token";
-    const req = new Request("http://localhost/run", {
-      method: "POST",
-      headers: { authorization: "Bearer " + adminToken },
+        batch: async () => { throw new Error("D1 down"); },
+      };
+      const adminToken = "test-admin-token";
+      const req = new Request(`http://localhost/run${query}`, {
+        method: "POST",
+        headers: { authorization: "Bearer " + adminToken },
+      });
+      const env = { ADMIN_TOKEN: adminToken, DB: rejectingDB, AI: null };
+      let waited = null;
+      const ctx = { waitUntil(p) { waited = p; } };
+      const logged = [];
+      const orig = console.error;
+      console.error = (...a) => { logged.push(a.map(String).join(" ")); };
+      try {
+        const res = await worker.fetch(req, env, ctx);
+        assert.equal(res.status, 202);
+        const body = await res.json();
+        assert.equal(body.status, "accepted");
+        assert.ok(waited, "manual run must schedule its pass via waitUntil");
+        await waited;
+      } finally {
+        console.error = orig;
+      }
+      assert.ok(logged.some((l) => l.includes("cron-failed")), `manual D1 death stayed silent; logged: ${JSON.stringify(logged)}`);
     });
-    const env = { ADMIN_TOKEN: adminToken, DB: rejectingDB, AI: null };
-    let waited = null;
-    const ctx = { waitUntil(p) { waited = p; } };
-    const logged = [];
-    const orig = console.error;
-    console.error = (...a) => { logged.push(a.map(String).join(" ")); };
-    try {
-      const res = await worker.fetch(req, env, ctx);
-      assert.equal(res.status, 202);
-      const body = await res.json();
-      assert.equal(body.status, "accepted");
-      assert.ok(waited, "manual run must schedule its pass via waitUntil");
-      await waited;
-    } finally {
-      console.error = orig;
-    }
-    assert.ok(logged.some((l) => l.includes("cron-failed")), `manual D1 death stayed silent; logged: ${JSON.stringify(logged)}`);
-  });
+  }
 });
 
 describe("shared brief-insert helper (audit 2026-09-20-round4 Task 4)", () => {

@@ -3,14 +3,14 @@ main = "src/index.js"
 compatibility_date = "2026-05-01"
 compatibility_flags = ["nodejs_compat"]
 
-# Research cadence: PAUSED since 2026-10-16 (owner decision: the agent's
-# proposals were noise and the review queue had stalled it since 4 Oct).
-# An empty list removes every cron trigger on deploy, so the agent never runs
-# on its own; an admin POST /run still does a one-off pass. To resume, restore
-# the 6-hourly schedule "0 */6 * * *" here and in deploy/worker-delivery.json
-# and .mjs, then run: wrangler triggers deploy --config worker/wrangler.toml
+# Lead collector cadence (UTC). Each expression runs one small group of
+# sources (CRON_GROUPS in src/leads.js) so every invocation stays inside the
+# free-plan limits: alignerr, userinterviews, github and finn at :13 every 6
+# hours, mercor alone at :33 (its 1.2 MB response), kons at 05:53 and 17:53.
+# deploy/worker-delivery.json and .mjs pin this exact list.
+# History: the 6-hourly idea pass "0 */6 * * *" was paused on 2026-10-16 as noise; POST /run?job=ideas still runs it by hand.
 [triggers]
-crons = []
+crons = ["13 */6 * * *", "33 */6 * * *", "53 5,17 * * *"]
 
 [[d1_databases]]
 binding = "DB"
@@ -23,3 +23,6 @@ binding = "AI"
 # Manual runs: set once, never commit the value.
 #   wrangler secret put ADMIN_TOKEN --config worker/wrangler.toml
 # Same value as the Pages ADMIN_TOKEN env var so one token drives the dashboard.
+# Optional GITHUB_TOKEN secret (read-only token) lifts the GitHub bounty
+# search past the shared unauthenticated limit; the collector never needs it.
+# Adding it is a fourth binding, which the delivery pins must list first.

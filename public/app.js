@@ -1,21 +1,43 @@
-/* AIMoney Lab dashboard. Reads are public; writes need the admin token
-   (Pages env ADMIN_TOKEN), kept in localStorage after one entry. */
+/* AIMoney Lab dashboard. Reads are public except the Today tab (money and
+   leads); writes and Today need the admin token (Pages env ADMIN_TOKEN),
+   kept in localStorage after one entry. */
 "use strict";
 
 const $ = (sel, el = document) => el.querySelector(sel);
+
+// Browser storage can be blocked (private windows, site-data settings): every
+// read and write goes through a try, so a blocked store never stops the page.
+function storageGet(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function storageSet(key, value) {
+  try { localStorage.setItem(key, value); return true; } catch { return false; }
+}
+function storageRemove(key) {
+  try { localStorage.removeItem(key); } catch { /* blocked: nothing was stored */ }
+}
+
 const state = {
   opportunities: [], experiments: [], runs: [], meta: {},
   statusFilter: "", detail: null, reviewOnly: false, reviewList: [], zeroOnly: false,
   vettedNoExpOnly: false, vettedNoExpList: [],
   health: {},
   apiFailures: [],
-  token: localStorage.getItem("aimoney_admin") || "",
+  token: storageGet("aimoney_admin") || "",
+  today: null, todayError: null,
 };
 
 let metaLoaded = false; // /api/meta is deploy-static: fetch once per boot, reuse state.meta
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// Only plain web links become hrefs: collector, agent and model output can
+// carry javascript: or data: URLs, which esc() alone does not stop.
+const safeUrl = (u) => {
+  const s = String(u ?? "").trim();
+  return /^https?:\/\/\S+$/i.test(s) ? s : "";
+};
 
 const API_READ_TIMEOUT_MS = 15000;
 const API_WRITE_TIMEOUT_MS = 25000;
@@ -41,7 +63,14 @@ async function api(path, opts = {}) {
   const doFetch = async () => {
     const r = await fetch(path, { ...fetchOpts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
     const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+    if (!r.ok) {
+      // Callers read the status (a 401 means a wrong token) and the body (the
+      // money ledger's rejected reasons ride a 400 that has no error key).
+      const err = new Error((body && body.error) || `HTTP ${r.status}`);
+      err.status = r.status;
+      err.body = body;
+      throw err;
+    }
     return body;
   };
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || !ctrl) return doFetch();
@@ -64,8 +93,19 @@ async function api(path, opts = {}) {
   }
 }
 
+// An open modal dialog sits in the top layer and makes the page behind it
+// inert, so a toast in <body> would show behind it: while the dialog is open
+// the toast lives inside it, and the dialog's close listener (modals block)
+// moves it back to <body>.
+function placeToast(t) {
+  const dlg = $("#modal");
+  const host = dlg && dlg.open ? dlg : document.body;
+  if (t && t.parentNode !== host) host.appendChild(t);
+}
+
 function toast(msg, action = null) {
   const t = $("#toast");
+  placeToast(t);
   t.textContent = msg;
   if (action && action.label && typeof action.onClick === "function") {
     const btn = document.createElement("button");
@@ -99,6 +139,49 @@ const moneyCentsOrUnknown = (cents) => {
   return Number.isFinite(n) ? moneyCents(n) : "unknown";
 };
 
+// One reader for every amount a human types (Win, the experiment modal,
+// Record money): 500, 500,50, 1 200, 1,200.50, 1.200,50, $500, kr 500 and
+// 500,- all read as money. A mark before exactly three digits groups
+// thousands; a mark before one or two digits starts the cents. Returns whole
+// cents, or null for text that is no amount, so a typo stops the save
+// instead of storing $0 (Number("500,50") is NaN). Negative input is null:
+// refunds and fees are a kind, not a sign. Pure.
+const MONEY_MARKS_RE = /^(?:(?:us\$|\$|usd|nok|kr\.?|eur|€|gbp|£)\s*)+|(?:\s*(?:\$|usd|nok|kr\.?|eur|€|gbp|£))+$/gi;
+const parseMoneyInput = (text) => {
+  const s = String(text ?? "").replace(/[  ]/g, " ").replace(/\s+/g, " ").trim()
+    .replace(MONEY_MARKS_RE, "").replace(/[.,]-$/, "").trim();
+  const m = /^(?:(\d{1,3}(?:([ ,.'])\d{3})(?:\2\d{3})*)|(\d+))?(?:([.,])(\d{1,2}))?$/.exec(s);
+  if (!m || (m[1] === undefined && m[3] === undefined && m[5] === undefined)) return null;
+  if (m[2] && m[4] && m[2] === m[4]) return null; // "1,200,50": one mark cannot group and split
+  const whole = Number((m[1] || m[3] || "0").replace(/[ ,.']/g, ""));
+  const cents = whole * 100 + Number((m[5] || "0").padEnd(2, "0"));
+  return Number.isSafeInteger(cents) ? cents : null;
+};
+const moneyInputError = (label, raw) =>
+  `${label} "${String(raw).slice(0, 40)}" is not an amount. Type it like 500, 500,50, 1 200 or $500.`;
+
+const groupThousands = (n, sep) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, sep);
+// Ledger amounts in their own currency, never converted: NOK the Norwegian
+// way (1 234,56 kr), USD as $1,234.56, any other currency with its code.
+const fmtMoney = (cents, currency) => {
+  const n = Math.round(Number(cents));
+  if (!Number.isFinite(n)) return "unknown";
+  const cur = String(currency || "USD").toUpperCase();
+  const sign = n < 0 ? "-" : "";
+  const whole = groupThousands(Math.floor(Math.abs(n) / 100), cur === "NOK" ? " " : ",");
+  const frac = String(Math.abs(n) % 100).padStart(2, "0");
+  if (cur === "NOK") return `${sign}${whole},${frac} kr`;
+  if (cur === "USD") return `${sign}$${whole}.${frac}`;
+  return `${sign}${cur} ${whole}.${frac}`;
+};
+// A {currency: cents} bag as formatted parts, USD and NOK first, so totals
+// in several currencies sit side by side instead of being summed.
+const CURRENCY_ORDER = ["USD", "NOK", "EUR", "GBP"];
+const currencyRank = (c) => (CURRENCY_ORDER.includes(c) ? CURRENCY_ORDER.indexOf(c) : CURRENCY_ORDER.length);
+const currencyParts = (bag) => Object.keys(bag && typeof bag === "object" ? bag : {})
+  .sort((a, b) => currencyRank(a) - currencyRank(b) || a.localeCompare(b))
+  .map((c) => fmtMoney(bag[c], c));
+
 const meter = (v) => {
   v = Math.max(1, Math.min(10, Number(v) || 1));
   return `<span class="meter"><b>${v}</b> <span>${"●".repeat(v)}${"○".repeat(10 - v)}</span></span>`;
@@ -106,12 +189,17 @@ const meter = (v) => {
 
 const statusPill = (s) => `<span class="pill st-${esc(s)}">${esc(s)}</span>`;
 
-/* ---- tabs (deep-linkable via ?tab=priority|experiments|research) ---- */
-const TAB_NAMES = ["priority", "experiments", "research"];
+/* ---- tabs (deep-linkable via ?tab=today|priority|experiments|research) ---- */
+// Today is the default: money received and paid work to pick up come first.
+const TAB_NAMES = ["today", "priority", "experiments", "research"];
 function activateTab(name, push) {
   if (!TAB_NAMES.includes(name)) return;
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
   for (const n of TAB_NAMES) $(`#tab-${n}`).classList.toggle("hidden", n !== name);
+  // The masthead formula explains opportunity scores; Today ranks leads by
+  // its own score, explained in place.
+  const formula = $(".formula");
+  if (formula) formula.classList.toggle("hidden", name === "today");
   if (push) {
     const url = new URL(location.href);
     url.searchParams.set("tab", name);
@@ -124,9 +212,463 @@ document.querySelectorAll(".tab").forEach((tab) => {
     // Runs refetch only where they are shown: actions skip them, so opening
     // the Research tab re-reads the log (+health for its noise line).
     if (tab.dataset.tab === "research") refreshTargets({ opportunities: false, experiments: false }).catch(() => {});
+    // Today re-reads its private summary whenever it opens, so a lead moved
+    // on the phone shows on the laptop without a reload.
+    if (tab.dataset.tab === "today") refreshToday().catch(() => {});
   });
 });
-activateTab(new URLSearchParams(location.search).get("tab") || "priority", false);
+activateTab(new URLSearchParams(location.search).get("tab") || "today", false);
+
+/* ---- today: money received + paid work to pick up (private) ---- */
+// The default tab. Money and leads are Victor's own business, so /api/today
+// needs the admin token even to read, and nothing from it goes into browser
+// storage (the last-good cache keeps public surfaces only). Only amounts
+// backed by a receipt count; leads rank by the API's score.
+const TODAY_LOCKED_NOTE = "Enter the admin token to see your money and leads.";
+const TODAY_REFUSED_NOTE = "The saved token was refused (401). Enter the admin token again.";
+const TODAY_COLLECT_REFRESH_MS = 10000; // the collector runs in the worker's waitUntil
+let todaySeq = 0; // a slow answer never paints over a newer one (token change, double tap)
+
+// Mirrors leadHourly in worker/src/lib.js: /api/today ships each lead's
+// score but not the hourly estimate behind it, so the card works it out from
+// the same row fields (a test pins the two together).
+const LEAD_KIND_HOURS = { labeling: 10, study: 1, bounty: 8, consulting: 40, gig: 10 };
+const LEAD_KIND_FALLBACK_HOURLY = { labeling: 30, study: 40, bounty: 20, consulting: 80, gig: 25 };
+const leadHourlyEstimate = (l) => {
+  const kind = Object.keys(LEAD_KIND_HOURS).includes(l && l.kind) ? l.kind : "gig";
+  const hourly = Number(l && l.hourly_usd) || 0;
+  if (hourly > 0) return { usd: hourly, known: true, stated: true, basis: "Hourly pay as the source states it" };
+  const pay = Number(l && l.pay_usd) || 0;
+  const hours = Number(l && l.hours) || 0;
+  if (pay > 0 && hours > 0) return { usd: pay / hours, known: true, stated: false, basis: `Estimate: $${pay} over ${hours} h` };
+  if (pay > 0 && kind !== "consulting") {
+    return { usd: pay / LEAD_KIND_HOURS[kind], known: true, stated: false, basis: `Estimate: $${pay} over ${LEAD_KIND_HOURS[kind]} h, typical for ${kind}` };
+  }
+  return { usd: LEAD_KIND_FALLBACK_HOURLY[kind], known: false, stated: false, basis: `Guess: no pay stated, so a typical ${kind} rate, counted at half weight in the score` };
+};
+
+const usdWhole = (n) => `$${groupThousands(Math.round(Number(n) || 0), ",")}`;
+const leadPayHtml = (l) => {
+  if (l.pay_text) return esc(l.pay_text);
+  const bits = [];
+  if (Number(l.pay_usd) > 0) bits.push(usdWhole(l.pay_usd));
+  if (Number(l.hourly_usd) > 0) bits.push(`${usdWhole(l.hourly_usd)}/h`);
+  if (Number(l.hours) > 0) bits.push(`about ${Number(l.hours)} h`);
+  return bits.length ? esc(bits.join(" · ")) : "pay not stated";
+};
+const leadRateHtml = (l) => {
+  const est = leadHourlyEstimate(l);
+  const rate = `${usdWhole(est.usd)}/h`;
+  const label = est.stated ? rate : `≈ ${rate}${est.known ? "" : " guess"}`;
+  return `<span class="mono" title="${esc(est.basis)}">${esc(label)}</span>`;
+};
+const leadFitHtml = (l) =>
+  `<span class="lead-fit"${l.fit_note ? ` title="${esc(l.fit_note)}"` : ""}>fit ${esc(l.fit)}/10</span>`;
+const leadDatesHtml = (l, today) => {
+  const bits = [];
+  const due = String(l.deadline || "").slice(0, 10);
+  if (due) bits.push(due < today ? `<span class="lead-due passed">deadline ${esc(due)} passed</span>` : `<span class="lead-due">due ${esc(due)}</span>`);
+  const found = String(l.found_at || "").slice(0, 10);
+  if (found) bits.push(`found ${esc(found)}`);
+  return bits.join(" · ");
+};
+// Collector and source links are untrusted: only http(s) becomes a link.
+const leadTitleHtml = (l) => {
+  const href = safeUrl(l.url);
+  return href ? `<a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(l.title)}</a>` : esc(l.title);
+};
+
+// The moves a lead can make from where it stands: new leads get Applied or
+// Skip; work in progress gets Doing (once), Won or Lost. Won only marks the
+// lead: money is recorded when the payout lands, with its receipt.
+const LEAD_ACTIONS = {
+  new: [["applied", "Applied", ""], ["skipped", "Skip", " ghost"]],
+  applied: [["doing", "Doing", ""], ["won", "Won", ""], ["lost", "Lost", " ghost danger"]],
+  doing: [["won", "Won", ""], ["lost", "Lost", " ghost danger"]],
+};
+const LEAD_MOVE_COPY = {
+  applied: ["Mark applied", "Marked applied"],
+  skipped: ["Skip it", "Skipped"],
+  doing: ["Mark doing", "Marked doing"],
+  won: ["Mark won", "Marked won. Record the money when the payout arrives, with its receipt."],
+  lost: ["Mark lost", "Marked lost"],
+};
+
+const todayLeadHtml = (l, rank, today) => {
+  const id = Number(l.id);
+  const acts = (LEAD_ACTIONS[l.status] || []).map(([status, label, cls]) =>
+    `<button class="btn small${cls}" type="button" data-today-act="lead" data-id="${id}" data-status="${status}">${label}</button>`).join(" ");
+  const lastNote = String(l.notes || "").split("\n").map((s) => s.trim()).filter(Boolean).pop() || "";
+  const dates = leadDatesHtml(l, today);
+  return `
+    <li class="lead" data-lead-id="${id}">
+      <div class="lead-title">${rank ? `<span class="rank">${rank}</span> ` : ""}${leadTitleHtml(l)}${l.status === "new" ? "" : ` ${statusPill(l.status)}`}</div>
+      <div class="lead-meta muted">${esc(l.source)} · ${esc(l.kind)} · ${leadPayHtml(l)}</div>
+      <div class="lead-meta muted">${leadRateHtml(l)} · score <b class="mono">${esc(l.score)}</b> · ${leadFitHtml(l)}${dates ? ` · ${dates}` : ""}</div>
+      ${lastNote ? `<div class="lead-note muted">Note: ${esc(lastNote.slice(0, 160))}</div>` : ""}
+      <div class="lead-actions">${acts}</div>
+    </li>`;
+};
+
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const monthLabel = (ym) => {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym || ""));
+  const i = m ? Number(m[2]) - 1 : -1;
+  return i >= 0 && i < 12 ? `${MONTH_NAMES[i]} ${m[1]}` : String(ym || "");
+};
+const moneyPartsHtml = (bag, empty) => {
+  const parts = currencyParts(bag);
+  return parts.length ? parts.map((p) => `<span class="money">${esc(p)}</span>`).join(" · ") : `<span class="muted">${esc(empty)}</span>`;
+};
+const MONEY_KIND_PILL = {
+  refund: `<span class="pill st-lost">refund</span>`,
+  fee: `<span class="pill st-paused">fee</span>`,
+  transfer: `<span class="pill st-planned" title="Money moving between accounts: listed, never counted">transfer</span>`,
+};
+
+function todayMoneyHtml(t) {
+  const m = (t && t.money) || {};
+  const bySource = m.by_source_this_month && typeof m.by_source_this_month === "object" ? m.by_source_this_month : {};
+  const sources = Object.keys(bySource).sort();
+  const events = Array.isArray(t.recent_money) ? t.recent_money.slice(0, 8) : [];
+  const stat = (label, month, bag, empty, cls) =>
+    `<div class="stat${cls}"><span class="stat-label">${label}${month ? ` · ${esc(monthLabel(month))}` : ""}</span><span class="stat-value">${moneyPartsHtml(bag, empty)}</span></div>`;
+  return `
+    <section class="today-block" aria-labelledby="today-money-h">
+      <div class="today-head"><h2 id="today-money-h">Money received</h2>
+        <button class="btn small" type="button" data-today-act="record">Record money</button></div>
+      <p class="muted today-lede">Only money with a receipt counts. Every amount stays in the currency it was paid in.</p>
+      <div class="stat-row">
+        ${stat("This month", m.month, m.this_month, "nothing yet", " stat-main")}
+        ${stat("Last month", m.previous_month, m.last_month, "nothing", "")}
+        ${stat("All time", "", m.all_time, "nothing yet", "")}
+      </div>
+      <h3>This month by source</h3>
+      ${sources.length
+        ? `<ul class="by-source">${sources.map((s) => `<li><b>${esc(s)}</b> <span>${moneyPartsHtml(bySource[s], "")}</span></li>`).join("")}</ul>`
+        : `<p class="muted">No money recorded this month yet.</p>`}
+      <h3>Latest money</h3>
+      ${events.length ? `<div class="table-wrap"><table class="ledger money-table">
+        <thead><tr><th>Date</th><th>Source</th><th class="num">Amount</th><th>Evidence</th></tr></thead>
+        <tbody>${events.map((e) => `
+          <tr><td class="mono">${esc(String(e.occurred_at || "").slice(0, 10))}</td>
+            <td>${esc(e.source)}${MONEY_KIND_PILL[e.kind] ? ` ${MONEY_KIND_PILL[e.kind]}` : ""}${e.line ? ` <span class="muted">· ${esc(e.line)}</span>` : ""}</td>
+            <td class="num money">${esc(fmtMoney(e.amount_cents, e.currency))}</td>
+            <td class="muted evidence" title="${esc(e.evidence)}">${esc(String(e.evidence || "").slice(0, 160))}</td></tr>`).join("")}</tbody>
+      </table></div>` : `<p class="muted">No money recorded yet. Record a payout when it lands, with its receipt.</p>`}
+    </section>`;
+}
+
+function todayLeadsHtml(t, today) {
+  const leads = Array.isArray(t.leads) ? t.leads : [];
+  const counts = t.lead_counts && typeof t.lead_counts === "object" ? t.lead_counts : {};
+  const countLine = ["new", "applied", "doing"].filter((s) => Number(counts[s]) > 0).map((s) => `${Number(counts[s])} ${s}`).join(" · ");
+  return `
+    <section class="today-block" aria-labelledby="today-leads-h">
+      <div class="today-head"><h2 id="today-leads-h">Paid work to pick up</h2>${countLine ? `<span class="muted mono">${countLine}</span>` : ""}</div>
+      <p class="muted today-lede">Best first. Score is the estimated $ per hour times fit/10, and pay that is not stated counts at half weight.</p>
+      ${leads.length
+        ? `<ul class="lead-list">${leads.map((l, i) => todayLeadHtml(l, i + 1, today)).join("")}</ul>` +
+          (Number(counts.new) > leads.length ? `<p class="muted">Showing the top ${leads.length} of ${Number(counts.new)} new leads.</p>` : "")
+        : `<p class="muted">No new paid work right now. The collector adds leads when it runs, or collect now below.</p>`}
+    </section>`;
+}
+
+function todayProgressHtml(t, today) {
+  const rows = Array.isArray(t.in_progress) ? t.in_progress : [];
+  return `
+    <section class="today-block" aria-labelledby="today-progress-h">
+      <div class="today-head"><h2 id="today-progress-h">In progress</h2></div>
+      ${rows.length
+        ? `<p class="muted today-lede">Won only marks the lead. Record the money when the payout arrives, with its receipt.</p>` +
+          `<ul class="lead-list">${rows.map((l) => todayLeadHtml(l, 0, today)).join("")}</ul>`
+        : `<p class="muted">Nothing applied for or in progress yet.</p>`}
+    </section>`;
+}
+
+function todayLinesHtml(t) {
+  const lines = Array.isArray(t.lines) ? t.lines : [];
+  return `
+    <section class="today-block" aria-labelledby="today-lines-h">
+      <div class="today-head"><h2 id="today-lines-h">Product lines</h2></div>
+      ${lines.length
+        ? `<ul class="line-list">${lines.map((l) => {
+          const next = firstStepsFirstLine({ first_steps: l.next_step });
+          return `<li><button class="link-btn" type="button" data-today-act="line" data-id="${Number(l.id)}">${esc(l.title)}</button> ${statusPill(l.status)}
+            <div class="muted">${next ? `Next: ${esc(next)}` : "No next step written yet."}</div></li>`;
+        }).join("")}</ul>`
+        : `<p class="muted">No product line is testing or scaling yet.</p>`}
+    </section>`;
+}
+
+function todayCollectorHtml(t) {
+  const c = t && t.collector;
+  let line = "The lead collector has not run yet.";
+  if (c && typeof c === "object") {
+    const when = String(c.finished_at || c.started_at || "").slice(0, 16).replace("T", " ");
+    line = `Last run ${esc(when || "at an unknown time")} · ${esc(c.status || "unknown")} · +${Number(c.added) || 0} leads` +
+      (isStaleRunning(c) ? ` <span class="pill st-paused" title="Running past the 30-min reaper window, likely stranded">stale?</span>` : "") +
+      (c.error ? ` · <span class="lead-error">${esc(String(c.error).slice(0, 160))}</span>` : "");
+  }
+  return `
+    <section class="today-block" aria-labelledby="today-collector-h">
+      <div class="today-head"><h2 id="today-collector-h">Lead collector</h2>
+        <button class="btn small ghost" type="button" data-today-act="collect">Collect leads now</button></div>
+      <p class="muted">${line}</p>
+    </section>`;
+}
+
+const todayCardHtml = (title, text, label) =>
+  `<div class="today-card"><h2>${esc(title)}</h2><p class="muted">${esc(text)}</p>` +
+  `<p><button class="btn" type="button" data-today-act="admin">${esc(label)}</button></p></div>`;
+
+function renderToday() {
+  const root = $("#today-root");
+  if (!root) return;
+  if (!state.token) {
+    root.innerHTML = todayCardHtml("Today is private",
+      "It shows the money you have received and the paid work you can pick up, so it needs the admin token.", "Enter admin token");
+    return;
+  }
+  const err = state.todayError;
+  if (err && err.auth) {
+    root.innerHTML = todayCardHtml("The admin token was refused",
+      "The server answered 401, so the saved token is wrong or was changed. Enter the right one to see your money and leads.", "Enter the token again");
+    return;
+  }
+  if (!state.today) {
+    root.innerHTML = err
+      ? `<div class="today-card"><p>Could not load Today: ${esc(err.message)}. See the banner above and retry.</p></div>`
+      : `<p class="muted">Loading your money and leads…</p>`;
+    return;
+  }
+  // A failed refresh keeps the last answer on screen, marked, never blanked.
+  const t = state.today;
+  const today = new Date().toISOString().slice(0, 10);
+  root.innerHTML = (err ? `<p class="today-stale">Could not refresh (${esc(err.message)}). Showing what loaded at ${esc(String(t.time || "").slice(11, 16) || "an earlier time")} UTC.</p>` : "") +
+    todayMoneyHtml(t) + todayLeadsHtml(t, today) + todayProgressHtml(t, today) + todayLinesHtml(t) + todayCollectorHtml(t);
+}
+
+async function refreshToday() {
+  const seq = ++todaySeq;
+  // Like refreshTargets: only the flag for the fetch about to run clears.
+  state.apiFailures = (state.apiFailures || []).filter((f) => f !== "/api/today");
+  if (!state.token) {
+    state.today = null;
+    state.todayError = null;
+    renderToday();
+    renderApiErrors();
+    return;
+  }
+  if (!state.today) renderToday();
+  try {
+    const d = await api("/api/today");
+    if (seq !== todaySeq) return;
+    state.today = d && typeof d === "object" ? d : {};
+    state.todayError = null;
+  } catch (e) {
+    if (seq !== todaySeq) return;
+    if (e && e.status === 401) {
+      // A wrong token is no outage: the card says so and offers the modal.
+      state.today = null;
+      state.todayError = { auth: true };
+    } else {
+      state.todayError = { message: String((e && e.message) || "request failed") };
+      state.apiFailures.push("/api/today");
+    }
+  }
+  renderToday();
+  renderApiErrors();
+}
+
+function todayTokenRefused(msg) {
+  state.today = null;
+  state.todayError = { auth: true };
+  renderToday();
+  toast(msg || "The admin token was refused (401). Enter it again.");
+}
+
+const findTodayLead = (id) => {
+  const t = state.today || {};
+  return [...(Array.isArray(t.leads) ? t.leads : []), ...(Array.isArray(t.in_progress) ? t.in_progress : [])]
+    .find((l) => Number(l.id) === Number(id)) || null;
+};
+
+// Inline confirm row for a lead move (the inlinePostMortem pattern): an
+// optional short note rides along with the status. Empty confirms with no
+// note; Cancel or Esc leaves the lead as it is. One open row per lead.
+function inlineLeadNote(container, { confirmText, onSubmit }) {
+  if (!container) return false;
+  const open = container.querySelector(".lead-note-row");
+  if (open) open.remove();
+  const row = document.createElement("div");
+  row.className = "pm-inline lead-note-row";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.dataset.leadNote = "1";
+  input.placeholder = "Short note (optional)";
+  input.setAttribute("aria-label", "Short note (optional)");
+  input.maxLength = 200;
+  const ok = document.createElement("button");
+  ok.type = "button";
+  ok.className = "btn small";
+  ok.textContent = confirmText;
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "btn small ghost";
+  cancel.textContent = "Cancel";
+  const cleanup = () => row.remove();
+  const submit = () => { const note = input.value.trim(); cleanup(); onSubmit(note); };
+  ok.addEventListener("click", (ev) => { ev.stopPropagation(); submit(); });
+  cancel.addEventListener("click", (ev) => { ev.stopPropagation(); cleanup(); });
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+    if (ev.key === "Escape") { ev.preventDefault(); cleanup(); }
+  });
+  row.appendChild(input);
+  row.appendChild(ok);
+  row.appendChild(cancel);
+  container.appendChild(row);
+  input.focus();
+  return true;
+}
+
+function openLeadMove(id, status, anchor) {
+  const copy = LEAD_MOVE_COPY[status];
+  if (!copy) return;
+  const lead = findTodayLead(id);
+  if (!lead) { toast("That lead is no longer loaded. Refresh Today and try again."); return; }
+  const card = (anchor && anchor.closest && anchor.closest("[data-lead-id]")) || (anchor && anchor.parentElement);
+  inlineLeadNote(card, { confirmText: copy[0], onSubmit: (note) => moveLead(lead, status, note) });
+}
+
+async function moveLead(lead, status, note) {
+  if (!state.token) { openAdminModal(TODAY_LOCKED_NOTE); return; }
+  const body = { status };
+  if (note) {
+    // PATCH replaces notes whole, so a note appends to the notes this card
+    // loaded; unknown notes refuse instead of overwriting them.
+    if (typeof lead.notes !== "string") { toast("Not saved: this lead's notes did not load. Refresh Today and try again."); return; }
+    body.notes = `${lead.notes}${lead.notes ? "\n" : ""}[${new Date().toISOString().slice(0, 10)} ${status}] ${note}`.slice(-4000);
+  }
+  try {
+    await api(`/api/leads/${lead.id}`, {
+      method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    toast(LEAD_MOVE_COPY[status][1]);
+    await refreshToday();
+  } catch (e) {
+    if (e && e.status === 401) return todayTokenRefused();
+    toast(`Update failed: ${e.message}`);
+  }
+}
+
+// The 502 the API returns when the worker refuses or is down carries the
+// worker's own status; name it so a failed trigger says where it failed.
+const workerStatusBit = (e) =>
+  (e && e.body && Number(e.body.worker_status) > 0) ? ` (worker answered ${Number(e.body.worker_status)})` : "";
+
+async function collectLeadsNow(btn) {
+  if (!state.token) { openAdminModal(TODAY_LOCKED_NOTE); return; }
+  if (btn) { btn.disabled = true; btn.textContent = "Collecting…"; }
+  try {
+    const r = await api("/api/run?job=leads", { method: "POST" });
+    toast(`Collecting leads${r && r.reason ? `: ${r.reason}` : ""}. Today refreshes in ${TODAY_COLLECT_REFRESH_MS / 1000} s.`);
+    // Delayed only: the run happens after the 202, so an immediate refresh
+    // would repaint the old list.
+    setTimeout(() => { refreshToday().catch(() => {}); }, TODAY_COLLECT_REFRESH_MS);
+  } catch (e) {
+    if (e && e.status === 401) return todayTokenRefused();
+    toast(`Collect failed: ${e.message}${workerStatusBit(e)}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Collect leads now"; }
+  }
+}
+
+const moneyRejections = (body) =>
+  (body && Array.isArray(body.rejected) && body.rejected.length)
+    ? body.rejected.map((r) => String((r && r.error) || "rejected")).join("; ") : "";
+
+// Record money: one ledger row per payout that has landed. Evidence is
+// required (the API refuses without it), the amount reads through the shared
+// parser, and the date is the day it arrived, sent as a plain date so the
+// month never shifts with the time zone.
+function openMoneyModal() {
+  if (!state.token) { openAdminModal(TODAY_LOCKED_NOTE); return; }
+  const now = new Date();
+  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const f = showModal(`
+    <h3>Record money</h3>
+    <p class="muted">Only money with a receipt counts. Record a payout once it has landed, in the currency it was paid in.</p>
+    <div class="row">
+      <label>Amount<input id="m-amount" required inputmode="decimal" autocomplete="off" placeholder="500, 500,50 or 1 200"></label>
+      <label>Currency<select id="m-currency">${["USD", "NOK", "EUR", "GBP"].map((c) => `<option>${c}</option>`).join("")}</select></label>
+      <label>Date received<input id="m-date" type="date" required value="${day}" max="${day}"></label>
+      <label>Kind<select id="m-kind">
+        <option value="income">Income</option>
+        <option value="refund">Refund (counts negative)</option>
+        <option value="fee">Fee (counts negative)</option>
+        <option value="transfer">Transfer (listed, never counted)</option></select></label>
+    </div>
+    <label>Source<input id="m-msource" required maxlength="40" placeholder="mercor, apify, respondent"></label>
+    <label>Evidence<input id="m-evidence" required maxlength="500" placeholder="Payout email 14 Oct, order or payout id"><span class="muted">Required. Only money with a receipt counts, so name the email, order id or payout id.</span></label>
+    <label>What earned it (optional)<input id="m-line" maxlength="80" placeholder="lead:12 or a product slug"></label>
+    <div class="actions">
+      <button class="btn ghost" value="cancel" formnovalidate type="submit">Cancel</button>
+      <button class="btn" id="m-save" value="default" type="submit">Record</button>
+    </div>`);
+  f.addEventListener("submit", async (ev) => {
+    if (!(ev.submitter && ev.submitter.id === "m-save")) return;
+    ev.preventDefault();
+    const raw = $("#m-amount").value.trim();
+    const cents = parseMoneyInput(raw);
+    if (cents === null) { toast(moneyInputError("Amount", raw)); return; }
+    if (cents <= 0) { toast("The amount must be more than 0."); return; }
+    const source = $("#m-msource").value.trim();
+    const evidence = $("#m-evidence").value.trim();
+    const occurredAt = $("#m-date").value;
+    if (!source || !evidence || !occurredAt) { toast("Source, date and evidence are required: only money with a receipt counts."); return; }
+    const currency = $("#m-currency").value;
+    const kind = $("#m-kind").value;
+    const line = $("#m-line").value.trim();
+    const event = { source, amount_cents: cents, currency, occurred_at: occurredAt, evidence, kind, ...(line ? { line } : {}) };
+    const save = $("#m-save");
+    if (save) save.disabled = true;
+    try {
+      const r = await api("/api/money", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(event),
+      });
+      const rejected = moneyRejections(r);
+      if (rejected) { toast(`Not recorded: ${rejected}`); return; }
+      $("#modal").close();
+      toast(Number(r && r.inserted) > 0
+        ? `Recorded ${kind === "income" ? "" : `${kind} `}${fmtMoney(cents, currency)} from ${source}`
+        : "Already in the ledger, nothing added.");
+      await refreshToday();
+    } catch (e) {
+      if (e && e.status === 401) { todayTokenRefused("The admin token was refused (401), so nothing was recorded. Enter it again."); return; }
+      const rejected = moneyRejections(e && e.body);
+      toast(rejected ? `Not recorded: ${rejected}` : `Record failed: ${e.message}`);
+    } finally {
+      if (save) save.disabled = false;
+    }
+  });
+}
+
+// One delegated listener: Today repaints wholesale on every refresh.
+const todayRoot = $("#today-root");
+if (todayRoot) todayRoot.addEventListener("click", (ev) => {
+  const b = ev.target && ev.target.closest ? ev.target.closest("button[data-today-act]") : null;
+  if (!b) return;
+  const act = b.dataset.todayAct;
+  if (act === "admin") openAdminModal(state.todayError && state.todayError.auth ? TODAY_REFUSED_NOTE : TODAY_LOCKED_NOTE);
+  else if (act === "record") openMoneyModal();
+  else if (act === "collect") collectLeadsNow(b);
+  else if (act === "line") openDrawer(Number(b.dataset.id));
+  else if (act === "lead") openLeadMove(Number(b.dataset.id), b.dataset.status, b);
+});
 
 /* ---- zero-spend starter: hero strip + $0 filter (read-only) ---- */
 // A row is zero-spend when capital_needed reads as $0: "$0…" in any spacing,
@@ -261,8 +803,9 @@ async function refreshVettedNoExpList() {
 // falls back to plain text when no URL is stored.
 const reviewDecisionLine = (o) => {
   const next = firstStepsFirstLine({ first_steps: o.brief_first_steps });
-  const source = o.source_url
-    ? `<a href="${esc(o.source_url)}" target="_blank" rel="noreferrer">source</a>`
+  const href = safeUrl(o.source_url);
+  const source = href
+    ? `<a href="${esc(href)}" target="_blank" rel="noreferrer">source</a>`
     : esc(o.source || "");
   const parts = [`Capital: ${esc(o.capital_needed || "—")}`];
   if (next) parts.push(`Next: ${esc(next)}`);
@@ -463,11 +1006,12 @@ function inlinePostMortem(container, { label, placeholder, confirmText, onSubmit
 }
 // Inline $ + one-line close-as-won row: mirrors inlinePostMortem with an added
 // human-entered revenue input, so a win costs the same single click as a loss.
-// Empty lines cancel with the row untouched; bad/negative $ clamps to 0
-// exactly like the modal; the source truncates to 120 chars like the modal and
-// empty renders exactly as today (no via bit). The optional spend mirrors the
-// revenue input; empty leaves the row's existing spend untouched (no key sent,
-// never clobbered with 0). Returns false when a row is already open.
+// Empty lines cancel with the row untouched. Revenue and spend read through
+// parseMoneyInput: unreadable text toasts and keeps the row open (it used to
+// store $0 for "500,50", "1,200" or "$500"), and an empty field sends no key,
+// so a win never overwrites an amount recorded earlier. The source truncates
+// to 120 chars like the modal; empty sends none (no via bit). Returns false
+// when a row is already open.
 function inlineWinClose(container, { label, placeholder, confirmText, onSubmit, cancelToast }) {
   if (!container) return false;
   if (container.querySelector("[data-pm-input]")) return false;
@@ -476,7 +1020,7 @@ function inlineWinClose(container, { label, placeholder, confirmText, onSubmit, 
   const amount = document.createElement("input");
   amount.type = "text";
   amount.dataset.winAmount = "1";
-  amount.placeholder = "Revenue $ (human-entered, e.g. 500)";
+  amount.placeholder = "Revenue $ received (optional, e.g. 500)";
   amount.setAttribute("aria-label", "Revenue in dollars");
   amount.inputMode = "decimal";
   const spend = document.createElement("input");
@@ -510,10 +1054,13 @@ function inlineWinClose(container, { label, placeholder, confirmText, onSubmit, 
   const submit = () => {
     const pm = input.value;
     if (!pm || !pm.trim()) { cleanup(); toast(cancelToast); return; }
-    const revenueCents = Math.max(0, Math.round(Number(amount.value.trim()) * 100) || 0);
+    const amountRaw = amount.value.trim();
+    const revenueCents = amountRaw === "" ? null : parseMoneyInput(amountRaw);
+    if (amountRaw !== "" && revenueCents === null) { toast(moneyInputError("Revenue", amountRaw)); amount.focus(); return; }
     const revenueSource = source.value.trim().slice(0, 120);
     const spendRaw = spend.value.trim();
-    const spentCents = spendRaw === "" ? null : Math.max(0, Math.round(Number(spendRaw) * 100) || 0);
+    const spentCents = spendRaw === "" ? null : parseMoneyInput(spendRaw);
+    if (spendRaw !== "" && spentCents === null) { toast(moneyInputError("Spend", spendRaw)); spend.focus(); return; }
     cleanup();
     onSubmit(pm, revenueCents, revenueSource, spentCents);
   };
@@ -631,15 +1178,24 @@ async function fetchDetailForWrite(id, actionLabel) {
   } catch (e) { toast(`${actionLabel} failed: ${e.message}`); return null; }
 }
 
+// Writes build notes from the row fetchDetailForWrite filled, passed through:
+// a refresh while the detail GET (or the post-mortem typing) is in flight
+// swaps the list rows for note-less copies, and notes built from undefined
+// would wipe the real ones. Unknown notes refuse instead of writing.
+const notesUnknown = (o) => !o || typeof o.notes !== "string";
+const findListRow = (id) => state.reviewList.find((x) => x.id === id) || state.opportunities.find((x) => x.id === id);
+
 async function vetOpportunity(id) {
-  if (!await fetchDetailForWrite(id, "Vet")) return;
-  return vetOpportunityInner(id);
+  const row = await fetchDetailForWrite(id, "Vet");
+  if (!row) return;
+  return vetOpportunityInner(id, row);
 }
 
-async function vetOpportunityInner(id) {
+async function vetOpportunityInner(id, row = null) {
   if (!state.token) return openAdminModal("Enter the admin token first.");
-  const o = state.reviewList.find((x) => x.id === id) || state.opportunities.find((x) => x.id === id);
+  const o = row || findListRow(id);
   if (!o) return;
+  if (notesUnknown(o)) { toast("Vet failed: the notes did not load, so nothing was written. Try again."); return; }
   const notes = vettedNotes(o.notes);
   const orderBefore = state.reviewList.map((x) => x.id);
   try {
@@ -741,14 +1297,17 @@ function modalStarterPrefill(opps, oppId) {
 }
 
 async function vetAndLogStarter(id) {
-  if (!await fetchDetailForWrite(id, "Starter")) return;
-  return vetAndLogStarterInner(id);
+  const row = await fetchDetailForWrite(id, "Starter");
+  if (!row) return;
+  return vetAndLogStarterInner(id, row);
 }
 
-async function vetAndLogStarterInner(id) {
+async function vetAndLogStarterInner(id, row = null) {
   if (!state.token) return openAdminModal("Enter the admin token first.");
-  const o = state.reviewList.find((x) => x.id === id) || state.opportunities.find((x) => x.id === id);
+  // Same notes rule as Vet (inline: the starter block is also tested alone).
+  const o = row || state.reviewList.find((x) => x.id === id) || state.opportunities.find((x) => x.id === id);
   if (!o) return;
+  if (typeof o.notes !== "string") { toast("Starter failed: the notes did not load, so nothing was written. Try again."); return; }
   const notes = vettedNotes(o.notes);
   const template = STARTER_TEMPLATES[o.slug] || null;
   const starterName = (template ? template.name : `Starter: ${o.title}`).slice(0, 200);
@@ -783,17 +1342,19 @@ async function vetAndLogStarterInner(id) {
 }
 
 async function killOpportunity(id, anchorEl) {
-  if (!await fetchDetailForWrite(id, "Kill")) return;
-  return killOpportunityInner(id, anchorEl);
+  const row = await fetchDetailForWrite(id, "Kill");
+  if (!row) return;
+  return killOpportunityInner(id, anchorEl, row);
 }
 
-async function killOpportunityInner(id, anchorEl) {
+async function killOpportunityInner(id, anchorEl, row = null) {
   if (!state.token) return openAdminModal("Enter the admin token first.");
   const killContainer = (anchorEl ? (anchorEl.closest(".review-actions") || anchorEl.closest(".card") || anchorEl.parentElement) : null) || document.querySelector("#ledger-body") || document.body;
   const doKill = async (pm) => {
   // (cancel handled by inline row: empty still cancels, row untouched)
-  const o = state.reviewList.find((x) => x.id === id) || state.opportunities.find((x) => x.id === id);
+  const o = row || findListRow(id);
   if (!o) return;
+  if (notesUnknown(o)) { toast("Kill failed: the notes did not load, so nothing was written. Try again."); return; }
   const day = new Date().toISOString().slice(0, 10);
   const notes = `${cleanUnreviewed(o.notes)}\n[${day} killed] ${pm.trim()}`.trim().slice(-8000);
   const orderBefore = state.reviewList.map((x) => x.id);
@@ -862,7 +1423,8 @@ function advanceReviewFocus(verdictId, orderBefore) {
 
 function handleReviewKey(ev) {
   if (!state.reviewOnly) return;
-  if (!ev || ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  // Holding V or K auto-repeats keydown: only the first press is a verdict.
+  if (!ev || ev.repeat || ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   const t = ev.target;
   if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
   if (t && t.closest && (t.closest(".pm-inline") || t.closest("dialog") || t.closest("#drawer"))) return;
@@ -1015,14 +1577,14 @@ async function loseExperiment(id, anchorEl) {
 
 // One-click Win for planned/running experiments: one inline $ amount, one
 // optional spend, one optional source line, one inline line, then a single
-// PATCH to won sending that line as both result and post_mortem, the
-// human-entered amount as revenue_cents, and the source as revenue_source,
-// so the API closure gate holds unchanged (ended_at stamped by the API).
-// Token-gated like loseExperiment; orphaned cards never render the button;
-// an empty inline line cancels with the row untouched; bad/negative $ clamps
-// to 0 exactly like the modal. An empty spend sends no spent_cents key so the
-// API keeps the row's existing value — a modal-entered spend is never
-// clobbered with 0. Human-pressed, one decision.
+// PATCH to won sending that line as both result and post_mortem, plus the
+// human-entered amount as revenue_cents and the source as revenue_source
+// when they were typed, so the API closure gate holds unchanged (ended_at
+// stamped by the API). Token-gated like loseExperiment; orphaned cards never
+// render the button; an empty inline line cancels with the row untouched;
+// unreadable amounts keep the row open. Empty money or source fields send no
+// key, so the API keeps the row's existing values: an amount entered in the
+// modal earlier is never clobbered. Human-pressed, one decision.
 // Old-schema honesty (audit 2026-09-20-round7 Task 2): experiment writes
 // against a table missing revenue_source retry without it and name the loss
 // in `dropped` — the success toast then says so instead of smiling.
@@ -1038,7 +1600,10 @@ async function winExperiment(id, anchorEl) {
   try {
     const saved = await api(`/api/experiments/${id}`, {
       method: "PATCH", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ status: "won", result: pm.trim(), post_mortem: pm.trim(), revenue_cents: revenueCents, revenue_source: revenueSource, ...(spentCents === null || spentCents === undefined ? {} : { spent_cents: spentCents }) }),
+      body: JSON.stringify({ status: "won", result: pm.trim(), post_mortem: pm.trim(),
+        ...(revenueCents === null || revenueCents === undefined ? {} : { revenue_cents: revenueCents }),
+        ...(revenueSource ? { revenue_source: revenueSource } : {}),
+        ...(spentCents === null || spentCents === undefined ? {} : { spent_cents: spentCents }) }),
     });
     toast("Experiment closed as won" + (droppedSourceOf(saved) ? droppedSourceSuffix : ""));
     await refreshTargets({ runs: false });
@@ -1219,20 +1784,37 @@ if (agentPillJump) {
 }
 
 /* ---- detail drawer ---- */
+// Brief lists are model output: numbers_json can parse to a text value (the
+// prompt asks the model to say so when it lacks facts), an object, or a list
+// holding nulls. A list renders item by item, a text value as one item, and
+// anything else as nothing, so a bad brief never closes the drawer.
+const briefList = (raw) => {
+  let v;
+  try { v = JSON.parse(raw || "[]"); } catch { return []; }
+  if (typeof v === "string") v = v.trim() ? [v] : [];
+  return Array.isArray(v) ? v.filter((x) => x !== null && x !== undefined) : [];
+};
+const briefNumberLine = (n) => {
+  if (typeof n !== "object") return `• ${esc(n)}`;
+  return n.claim ? `• ${esc(n.claim)}${n.source ? ` — ${esc(n.source)}` : ""}` : "";
+};
+const briefSourceLine = (s) => {
+  if (typeof s !== "object") return esc(s);
+  const href = safeUrl(s.url);
+  return href ? `<a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(s.title || href)}</a>` : esc(s.title || s.url || "");
+};
 function briefHtml(b) {
   if (!b) return `<p class="muted">No brief yet — the agent writes one for unbriefed opportunities automatically.</p>`;
-  let nums = [];
-  try { nums = JSON.parse(b.numbers_json || "[]"); } catch { /* keep empty */ }
-  let srcs = [];
-  try { srcs = JSON.parse(b.sources_json || "[]"); } catch { /* keep empty */ }
+  const nums = briefList(b.numbers_json).map(briefNumberLine).filter(Boolean);
+  const srcs = briefList(b.sources_json).map(briefSourceLine).filter(Boolean);
   return `
     <p class="prose">${esc(b.summary)}</p>
     <h3>What works</h3><p class="prose">${esc(b.what_works)}</p>
-    ${nums.length ? `<h3>Numbers</h3><p class="prose">${nums.map((n) => `• ${esc(n.claim || n)}${n.source ? ` — ${esc(n.source)}` : ""}`).join("\n")}</p>` : ""}
+    ${nums.length ? `<h3>Numbers</h3><p class="prose">${nums.join("\n")}</p>` : ""}
     <h3>Risks</h3><p class="prose">${esc(b.risks)}</p>
     <h3>First steps</h3><p class="prose">${esc(b.first_steps)}</p>
-    ${srcs.length ? `<h3>Sources</h3><p class="prose">${srcs.map((s) => typeof s === "string" ? esc(s) : `<a href="${esc(s.url)}" target="_blank" rel="noreferrer">${esc(s.title || s.url)}</a>`).join("\n")}</p>` : ""}
-    <p class="muted mono">brief v${b.version} · ${esc(b.author)} · ${esc((b.created_at || "").slice(0, 10))}</p>`;
+    ${srcs.length ? `<h3>Sources</h3><p class="prose">${srcs.join("\n")}</p>` : ""}
+    <p class="muted mono">brief v${esc(b.version)} · ${esc(b.author)} · ${esc((b.created_at || "").slice(0, 10))}</p>`;
 }
 
 // Drawer skills (audit 2026-09-20-round4 Task 3): skills_needed is
@@ -1265,7 +1847,7 @@ async function openDrawer(id, focusExp = null) {
         <dt>Capital needed</dt><dd>${esc(o.capital_needed || "—")}</dd>
         <dt>Skills</dt><dd>${esc(parseSkillsList(o.skills_needed).join(", ") || "—")}</dd>
         <dt>Value/effort/conf/fit</dt><dd class="mono">${o.value} / ${o.effort} / ${o.confidence} / ${o.fit}</dd>
-        <dt>Source</dt><dd>${o.source_url ? `<a href="${esc(o.source_url)}" target="_blank" rel="noreferrer">${esc(o.source)}</a>` : esc(o.source)}</dd>
+        <dt>Source</dt><dd>${safeUrl(o.source_url) ? `<a href="${esc(safeUrl(o.source_url))}" target="_blank" rel="noreferrer">${esc(o.source)}</a>` : esc(o.source)}</dd>
       </dl>
       ${o.notes ? `<h3>Notes</h3><p class="prose">${esc(o.notes)}</p>` : ""}
       <h3>Research brief</h3>${briefHtml(d.briefs[0])}
@@ -1306,17 +1888,23 @@ $("#drawer-scrim").addEventListener("click", closeDrawer);
 
 // Suggested (never auto-applied) confidence/value delta from the most recent
 // closed experiment: won nudges +1/+1, lost nudges −1/−1, clamped 1–10.
-// Returns null when nothing closed yet or nothing would change.
+// Returns null when nothing closed yet, nothing would change, or the notes
+// already carry the applied line for that outcome: applying re-renders the
+// drawer from the new scores, which used to offer the same nudge again and
+// again. Notes written before the line named the experiment id still count.
+const rescoreAppliedLine = (s) => `Applied outcome suggestion from "${s.name}" (${s.status}, experiment ${s.id})`;
 const suggestRescore = (o, experiments) => {
   const closed = (experiments || []).filter((e) => e.status === "won" || e.status === "lost");
   if (!closed.length) return null;
   closed.sort((a, b) => String(b.ended_at || b.updated_at || "").localeCompare(String(a.ended_at || a.updated_at || "")));
   const last = closed[0];
+  const notes = String((o && o.notes) || "");
+  if (notes.includes(rescoreAppliedLine(last)) || notes.includes(`Applied outcome suggestion from "${last.name}" (${last.status}):`)) return null;
   const delta = last.status === "won" ? 1 : -1;
   const confidence = Math.min(10, Math.max(1, Number(o.confidence) + delta));
   const value = Math.min(10, Math.max(1, Number(o.value) + delta));
   if (confidence === Number(o.confidence) && value === Number(o.value)) return null;
-  return { from: { value: Number(o.value), confidence: Number(o.confidence) }, to: { value, confidence }, status: last.status, name: last.name };
+  return { from: { value: Number(o.value), confidence: Number(o.confidence) }, to: { value, confidence }, status: last.status, name: last.name, id: last.id };
 };
 
 function renderAdminZone() {
@@ -1400,6 +1988,7 @@ function renderAdminZone() {
   $("#az-exp").addEventListener("click", () => openExperimentModal(null, o.id));
   const applySuggest = $("#az-apply-suggest");
   if (applySuggest && suggestion) applySuggest.addEventListener("click", async () => {
+    applySuggest.disabled = true; // one PATCH per tap; the re-render hides it
     try {
       const day = new Date().toISOString().slice(0, 10);
       const r = await api(`/api/opportunities/${o.id}`, {
@@ -1408,23 +1997,30 @@ function renderAdminZone() {
         body: JSON.stringify({
           value: suggestion.to.value,
           confidence: suggestion.to.confidence,
-          notes: `${o.notes || ""}\n[${day} rescore] Applied outcome suggestion from "${suggestion.name}" (${suggestion.status}): value ${suggestion.from.value}→${suggestion.to.value}, confidence ${suggestion.from.confidence}→${suggestion.to.confidence}.`.slice(-8000),
+          notes: `${o.notes || ""}\n[${day} rescore] ${rescoreAppliedLine(suggestion)}: value ${suggestion.from.value}→${suggestion.to.value}, confidence ${suggestion.from.confidence}→${suggestion.to.confidence}.`.slice(-8000),
         }),
       });
       toast(`Suggested rescore applied — new score ${r.score}`);
       await refreshTargets({ experiments: false, runs: false });
       openDrawer(o.id);
-    } catch (e) { toast(`Rescore failed: ${e.message}`); }
+    } catch (e) { applySuggest.disabled = false; toast(`Rescore failed: ${e.message}`); }
   });
 }
 
 /* ---- modals ---- */
+// Every modal adds its own submit listener, and on one reused form they
+// piled up: a later Save re-ran the older handlers (the wrong experiment
+// PATCHed, a second experiment POSTed). A fresh form node per modal drops
+// every earlier listener with the old node.
 function showModal(html) {
-  const f = $("#modal-form");
+  const old = $("#modal-form");
+  const f = old.cloneNode(false);
+  old.replaceWith(f);
   f.innerHTML = html;
   $("#modal").showModal();
   return f;
 }
+$("#modal").addEventListener("close", () => placeToast($("#toast")));
 
 // Token modal, reused by gated taps (vet/kill/start/lose): reuses the Admin
 // button's showModal block, then pins the dead-end toast text as a subnote so
@@ -1458,10 +2054,15 @@ $("#btn-admin").addEventListener("click", () => {
   f.addEventListener("submit", (ev) => {
     if (ev.submitter && ev.submitter.id === "m-save") {
       state.token = $("#m-token").value.trim();
-      if (state.token) localStorage.setItem("aimoney_admin", state.token);
-      else localStorage.removeItem("aimoney_admin");
-      toast(state.token ? "Admin unlocked" : "Admin locked");
+      // Blocked storage still unlocks this tab; the toast says it will not stick.
+      const kept = state.token ? storageSet("aimoney_admin", state.token) : (storageRemove("aimoney_admin"), true);
+      toast(!state.token ? "Admin locked"
+        : kept ? "Admin unlocked" : "Admin unlocked for this tab only (browser storage is blocked)");
       if (state.detail) renderAdminZone();
+      // Today is private: a new token loads it, no token takes it off screen.
+      state.today = null;
+      state.todayError = null;
+      refreshToday().catch(() => {});
     }
   }, { once: true });
 });
@@ -1551,14 +2152,22 @@ function openExperimentModal(exp, defaultOpp = null) {
   f.addEventListener("submit", async (ev) => {
     if (!(ev.submitter && ev.submitter.id === "m-save")) return;
     ev.preventDefault();
+    // Same reader as Win and Record money; unreadable text keeps the modal
+    // open. The fields show the stored amounts, so empty means cleared: 0.
+    const revenueRaw = $("#m-revenue").value.trim();
+    const spendRaw = $("#m-spend").value.trim();
+    const revenueCents = revenueRaw === "" ? 0 : parseMoneyInput(revenueRaw);
+    const spentCents = spendRaw === "" ? 0 : parseMoneyInput(spendRaw);
+    if (revenueCents === null) return toast(moneyInputError("Revenue", revenueRaw));
+    if (spentCents === null) return toast(moneyInputError("Spend", spendRaw));
     const payload = {
       opportunity_id: Number($("#m-opp").value), name: $("#m-name").value.trim(),
       hypothesis: $("#m-hyp").value.trim(), status: $("#m-status").value,
       budget_cap: $("#m-budget").value.trim(), metric: $("#m-metric").value.trim(),
       target: $("#m-target").value.trim(), spent: $("#m-spent").value.trim(),
       result: $("#m-result").value.trim(), post_mortem: $("#m-pm").value.trim(),
-      revenue_cents: Math.max(0, Math.round(Number($("#m-revenue").value.trim()) * 100) || 0),
-      spent_cents: Math.max(0, Math.round(Number($("#m-spend").value.trim()) * 100) || 0),
+      revenue_cents: revenueCents,
+      spent_cents: spentCents,
       revenue_source: $("#m-source").value.trim().slice(0, 120),
     };
     try {
@@ -1621,27 +2230,27 @@ $("#board").addEventListener("click", (ev) => {
 
 /* ---- manual research trigger ---- */
 // Timed like every other write (audit 2026-09-20-round3 Task 2): the POST goes
-// through api() so a hung worker rejects within the 25s write timeout
-// (absolute URLs pass straight into fetch; auth comes from the shared
-// header), the button restores in a finally, and the success toast renders
-// the 202 reason the worker ships instead of a hardcoded sentence.
+// through api() so a hung worker rejects within the 25s write timeout, the
+// button restores in a finally, and the success toast renders the 202 reason
+// the worker ships instead of a hardcoded sentence. Same origin: the browser
+// blocks a direct worker call (it answers no CORS preflight), so the Pages
+// API forwards /api/run?job=ideas with the server's token. The research cron
+// is paused, so the toast promises no cron-tick briefs.
 $("#btn-run").addEventListener("click", async () => {
   if (!state.token) return toast("Enter the admin token first.");
-  const worker = state.meta.worker_url;
-  if (!worker) return toast("Worker URL not configured (RESEARCH_WORKER_URL).");
   const btn = $("#btn-run");
   btn.disabled = true;
   btn.textContent = "Triaging…";
   try {
-    const body = await api(`${worker}/run`, { method: "POST" });
-    toast(`Triage started — ${body.reason || "triage running"}; briefs land on the next cron tick. Watch the Research log.`);
+    const body = await api("/api/run?job=ideas", { method: "POST" });
+    toast(`Idea triage started — ${body.reason || "triage running"}. Watch the Research log.`);
     // Delayed refresh only: /run returns 202 while the pass runs in waitUntil,
     // so an immediate refresh would re-paint pre-run state.
     setTimeout(refresh, 45000);
-  } catch (e) { toast(`Research failed: ${e.message}`); }
+  } catch (e) { toast(`Research failed: ${e.message}${workerStatusBit(e)}`); }
   finally {
     btn.disabled = false;
-    btn.textContent = "Run triage now (briefs on cron)";
+    btn.textContent = "Run idea triage now";
   }
 });
 
@@ -1850,8 +2459,11 @@ function paintLastGood() {
 
 /* ---- boot ---- */
 // refresh() stays the full repaint (boot, banner Retry, delayed post-triage
-// refresh): it delegates to refreshTargets with every endpoint enabled.
+// refresh): it delegates to refreshTargets with every endpoint enabled. The
+// private Today summary loads beside it (only with a token), so the boot
+// paint and the banner Retry cover it too.
 async function refresh() {
+  refreshToday().catch(() => {});
   return refreshTargets({});
 }
 // Targeted refresh: every phone action refetches only the endpoints its write

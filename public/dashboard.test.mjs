@@ -173,17 +173,20 @@ describe("decisions/week header (Task 1)", () => {
   });
 });
 
-describe("triage disclosure (Task 2)", () => {
-  it("run button reads triage-only with cron note", () => {
+describe("triage disclosure (Task 2; relabelled 2026-10-16 when the cron paused)", () => {
+  it("run button names the idea triage and app.js restores the same label", () => {
     const btn = html.match(/<button[^>]*id="btn-run"[^>]*>([^<]*)<\/button>/);
     assert.ok(btn, "#btn-run missing from index.html");
-    assert.ok(/triage/i.test(btn[1]), `#btn-run must say triage, got: ${btn[1]}`);
-    assert.ok(/cron/i.test(btn[1]), `#btn-run must mention cron, got: ${btn[1]}`);
-    assert.ok(js.includes("Run triage now (briefs on cron)"), "app.js reset text diverged from the button copy");
+    assert.equal(btn[1], "Run idea triage now", `#btn-run must read "Run idea triage now", got: ${btn[1]}`);
+    assert.ok(js.includes('btn.textContent = "Run idea triage now"'), "app.js reset text diverged from the button copy");
+    assert.ok(!js.includes("Run triage now (briefs on cron)"), "the old label promised cron briefs");
   });
 
-  it("toast states where briefs land", () => {
-    assert.ok(js.includes("briefs land on the next cron tick"), "toast must state briefs land on cron ticks");
+  it("toast renders the server reason and makes no cron-tick promise (the research cron is paused)", () => {
+    const fn = js.slice(js.indexOf('$("#btn-run")'), js.indexOf("/* ---- read-only warnings"));
+    assert.ok(fn.includes("body.reason"), "toast must render the 202 reason");
+    assert.ok(fn.includes("Watch the Research log"), "toast must point at the Research log");
+    assert.ok(!js.includes("briefs land on the next cron tick"), "no cron tick runs while the research cron is paused");
   });
 });
 
@@ -344,10 +347,11 @@ describe("experiment money in cents (audit 2026-09-20 Task 4)", () => {
     assert.ok(js.includes('id="m-spend"'), "experiment modal lost the precise-spend input");
   });
 
-  it("experiment save converts dollars to integer cents", () => {
+  it("experiment save converts dollars to integer cents through the shared parser", () => {
     assert.ok(js.includes("revenue_cents:"), "experiment POST lost revenue_cents");
     assert.ok(js.includes("spent_cents:"), "experiment POST lost spent_cents");
-    assert.ok(js.includes('* 100) || 0'), "experiment save must convert dollars to cents");
+    const modal = js.slice(js.indexOf("function openExperimentModal"), js.indexOf('$("#btn-add-exp")'));
+    assert.ok(modal.includes("parseMoneyInput(revenueRaw)") && modal.includes("parseMoneyInput(spendRaw)"), "experiment save must read dollars to cents with parseMoneyInput");
   });
 
   it("board cards show revenue/spend $ figures", () => {
@@ -433,9 +437,16 @@ describe("one-click Win (audit 2026-09-20-round2 Task 1)", () => {
     assert.ok(winRow.includes("if (!pm || !pm.trim()) { cleanup(); toast(cancelToast); return; }"), "Win empty line must cancel with the row untouched");
   });
 
-  it("bad/negative $ amounts clamp to 0 exactly like the modal", () => {
-    assert.ok(js.includes('Math.max(0, Math.round(Number($("#m-revenue").value.trim()) * 100) || 0)'), "modal lost its revenue clamp");
-    assert.ok(js.includes("Math.max(0, Math.round(Number(amount.value.trim()) * 100) || 0)"), "Win must clamp the inline $ amount exactly like the modal");
+  it("Win, the experiment modal and Record money read amounts through one parser (2026-10-16)", () => {
+    // Number("500,50") is NaN, so the old clamp stored $0 for real money.
+    assert.ok(!js.includes("Math.max(0, Math.round(Number("), "no money input may keep the NaN-to-$0 clamp");
+    const winRow = js.slice(js.indexOf("function inlineWinClose"), js.indexOf("function cleanUnreviewed"));
+    assert.ok(winRow.includes("parseMoneyInput(amountRaw)") && winRow.includes("parseMoneyInput(spendRaw)"), "Win must read revenue and spend with parseMoneyInput");
+    const modal = js.slice(js.indexOf("function openExperimentModal"), js.indexOf('$("#btn-add-exp")'));
+    assert.ok(modal.includes("parseMoneyInput(revenueRaw)") && modal.includes("parseMoneyInput(spendRaw)"), "the modal must use the same parser");
+    const record = js.slice(js.indexOf("function openMoneyModal"), js.indexOf("// One delegated listener"));
+    assert.ok(record.includes("parseMoneyInput(raw)"), "Record money must use the same parser");
+    assert.equal(js.split("const parseMoneyInput").length - 1, 1, "the parser must live in exactly one place");
   });
 
   it("Win delegates off #board like Start/Lose and stays token-gated", () => {
@@ -493,12 +504,14 @@ describe("dropped revenue_source toast (audit 2026-09-20-round7 Task 2)", () => 
     assert.ok(suffixLine.includes("revenue_source"), "toast must name the missing column, not a bare migration");
     assert.ok(suffixLine.includes("redeploy"), "toast must point at the secrets + redeploy unblock");
     assert.ok(suffixLine.includes("re-enter"), "toast must keep the re-enter instruction");
+    // The 2026-10-16 owner-actions rewrite moved deploy work off the owner's
+    // list, so the unblock may live in either owner-facing doc.
     const owner = readFileSync(join(ROOT, "..", "docs", "OWNER-ACTIONS.md"), "utf8");
-    const section2 = owner.slice(owner.indexOf("## 2."));
-    assert.ok(section2.includes("revenue_source"), "Owner actions §2 must name the revenue_source second track");
-    assert.ok(section2.includes("CF_API_TOKEN") && section2.includes("CF_ACCOUNT_ID"), "Owner actions §2 must name the repo secrets");
-    assert.ok(section2.includes("redeploy"), "Owner actions §2 must name the redeploy");
     const readme = readFileSync(join(ROOT, "..", "README.md"), "utf8");
+    const docs = `${owner}\n${readme}`;
+    assert.ok(docs.includes("revenue_source"), "the owner docs must name the revenue_source second track");
+    assert.ok(docs.includes("CF_API_TOKEN") && docs.includes("CF_ACCOUNT_ID"), "the owner docs must name the repo secrets");
+    assert.ok(docs.includes("redeploy"), "the owner docs must name the redeploy");
     assert.ok(readme.includes("cannot be re-entered until then"), "README lost the dropped-via second-track clause");
   });
 });
@@ -722,9 +735,10 @@ describe("win optional spend (audit 2026-09-20-round1 Task 3)", () => {
     assert.ok(doWin.includes("result: pm.trim(), post_mortem: pm.trim()"), "Win must still send the line as result + post-mortem");
   });
 
-  it("bad/negative spend clamps to 0 exactly like revenue and the modal", () => {
-    assert.ok(js.includes('Math.max(0, Math.round(Number($("#m-spend").value.trim()) * 100) || 0)'), "modal lost its spend clamp");
-    assert.ok(js.includes("Math.max(0, Math.round(Number(spendRaw) * 100) || 0)"), "Win must clamp the inline spend exactly like revenue");
+  it("unreadable spend keeps the Win row open instead of storing $0 (2026-10-16)", () => {
+    const winRow = js.slice(js.indexOf("function inlineWinClose"), js.indexOf("function cleanUnreviewed"));
+    assert.ok(winRow.includes('spendRaw !== "" && spentCents === null'), "an unreadable spend must stop the close");
+    assert.ok(winRow.includes('toast(moneyInputError("Spend", spendRaw))'), "an unreadable spend must say why");
   });
 
   it("closed rows still show both money legs on the board and in the drawer", () => {
@@ -1015,7 +1029,7 @@ describe("five-second read (audit 2026-09-20-round1 Task 3)", () => {
       assert.ok(html.includes(chip), `index.html lost the ${chip} chip`);
     }
     assert.ok(html.includes('id="btn-add"'), "index.html lost the Add opportunity button");
-    for (const tab of ['data-tab="priority"', 'data-tab="experiments"', 'data-tab="research"']) {
+    for (const tab of ['data-tab="today"', 'data-tab="priority"', 'data-tab="experiments"', 'data-tab="research"']) {
       assert.ok(html.includes(tab), `index.html lost the ${tab} tab`);
     }
     assert.ok(js.includes("chip.dataset.zero"), "chip handler ignores the Zero spend chip");
@@ -2090,17 +2104,21 @@ describe("decisions unknown on experiments outage (audit 2026-09-20-round5 Task 
   });
 });
 
-describe("manual triage through timed api (audit 2026-09-20-round3 Task 2)", () => {
+describe("manual triage through timed api (audit 2026-09-20-round3 Task 2; same-origin 2026-10-16)", () => {
   // Shipped btn-run handler extracted from app.js (not copied) with stubbed
   // sinks, so these cases fail if the POST leaves the timed api() path, drops
-  // the 202 reason, or moves the guards.
+  // the 202 reason, or moves the guards. Since 2026-10-16 it posts to the
+  // same-origin /api/run?job=ideas: the browser blocked the direct worker call.
   function shippedRunHandler() {
     const start = js.indexOf('$("#btn-run").addEventListener("click"');
     assert.ok(start !== -1, "app.js lost the btn-run handler");
     const end = js.indexOf("/* ---- read-only warnings", start);
     assert.ok(end !== -1 && end > start, "app.js lost the btn-run block boundary");
+    const bitStart = js.indexOf("const workerStatusBit");
+    assert.ok(bitStart !== -1, "app.js lost workerStatusBit");
+    const bitEnd = js.indexOf("async function collectLeadsNow", bitStart);
     return new Function("state", "$", "api", "toast", "refresh", "setTimeout",
-      `${js.slice(start, end)};`);
+      `${js.slice(bitStart, bitEnd)}\n${js.slice(start, end)};`);
   }
 
   // Shipped api() extracted for the end-to-end timeout pin (same extractor
@@ -2123,29 +2141,51 @@ describe("manual triage through timed api (audit 2026-09-20-round3 Task 2)", () 
   function mountRunHandler({ token = "t", workerUrl = "https://worker.example", apiImpl }) {
     const calls = [];
     const toasts = [];
+    const delayed = [];
     const api = async (...args) => { calls.push(args); return apiImpl(...args); };
     const btn = {
-      disabled: false, textContent: "Run triage now (briefs on cron)", listeners: {},
+      disabled: false, textContent: "Run idea triage now", listeners: {},
       addEventListener(ev, fn) { this.listeners[ev] = fn; },
     };
     const factory = shippedRunHandler();
     factory({ token, meta: { worker_url: workerUrl } }, () => btn, api,
-      (m) => toasts.push(m), () => {}, () => {});
+      (m) => toasts.push(m), () => {}, (fn, ms) => delayed.push(ms));
     assert.ok(typeof btn.listeners.click === "function", "handler must register its click listener");
-    return { btn, calls, toasts, click: () => btn.listeners.click() };
+    return { btn, calls, toasts, delayed, click: () => btn.listeners.click() };
   }
 
-  it("POSTs through api() once and toasts the 202 reason with the cron-tick disclosure", async () => {
-    const h = mountRunHandler({ apiImpl: async () => ({ status: "accepted", briefs_skipped: true, reason: "manual skips brief pass" }) });
+  it("POSTs the same-origin ideas job through api() once and toasts the 202 reason", async () => {
+    const h = mountRunHandler({ apiImpl: async () => ({ status: "accepted", job: "ideas", worker_status: 202, briefs_skipped: true, reason: "manual skips brief pass" }) });
     await h.click();
     assert.equal(h.calls.length, 1, "tap must cost exactly one POST");
-    assert.equal(h.calls[0][0], "https://worker.example/run", "POST must target the worker /run URL");
+    assert.equal(h.calls[0][0], "/api/run?job=ideas", "POST must go through the same-origin trigger, never the worker URL");
     assert.equal(h.calls[0][1].method, "POST", "tap must POST");
     assert.equal(h.toasts.length, 1, "tap must toast exactly once");
     assert.ok(h.toasts[0].includes("manual skips brief pass"), `toast must render the server reason, got: ${h.toasts[0]}`);
-    assert.ok(h.toasts[0].includes("briefs land on the next cron tick"), "toast must keep the where-briefs-land disclosure");
+    assert.ok(h.toasts[0].includes("Watch the Research log"), "toast must point at the Research log");
+    assert.deepEqual(h.delayed, [45000], "a success must schedule exactly the delayed full refresh");
     assert.equal(h.btn.disabled, false, "button must re-enable after success");
-    assert.equal(h.btn.textContent, "Run triage now (briefs on cron)", "button label must restore after success");
+    assert.equal(h.btn.textContent, "Run idea triage now", "button label must restore after success");
+  });
+
+  it("a configured worker_url is never called cross-origin (the worker answers no CORS preflight)", async () => {
+    const h = mountRunHandler({ workerUrl: "https://worker.example", apiImpl: async () => ({ status: "accepted" }) });
+    await h.click();
+    assert.ok(h.calls.every(([path]) => !String(path).includes("worker.example")), "the browser must never POST to the worker directly");
+    const fn = js.slice(js.indexOf('$("#btn-run")'), js.indexOf("/* ---- read-only warnings"));
+    assert.ok(!fn.includes("worker_url"), "the handler must not read meta.worker_url any more");
+  });
+
+  it("a 502 names the worker's own status", async () => {
+    const h = mountRunHandler({ apiImpl: async () => {
+      const e = new Error("unauthorized");
+      e.status = 502;
+      e.body = { error: "unauthorized", job: "ideas", worker_status: 401 };
+      throw e;
+    } });
+    await h.click();
+    assert.deepEqual(h.toasts, ["Research failed: unauthorized (worker answered 401)"]);
+    assert.equal(h.btn.textContent, "Run idea triage now", "button label must restore after a 502");
   });
 
   it("a hung POST rejects within the write timeout with the button restored (no reload)", async () => {
@@ -2160,19 +2200,18 @@ describe("manual triage through timed api (audit 2026-09-20-round3 Task 2)", () 
     assert.ok(h.toasts[0].startsWith("Research failed:"), `hung POST must reuse the Research failed toast, got: ${h.toasts[0]}`);
     assert.ok(/timed out/.test(h.toasts[0]), `hung POST must name the timeout, got: ${h.toasts[0]}`);
     assert.equal(h.btn.disabled, false, "button must re-enable after a timeout");
-    assert.equal(h.btn.textContent, "Run triage now (briefs on cron)", "button label must restore after a timeout");
+    assert.equal(h.btn.textContent, "Run idea triage now", "button label must restore after a timeout");
   });
 
-  it("401 and missing-worker_url paths are unchanged", async () => {
+  it("401 and tokenless paths keep their toasts; an unset worker_url no longer blocks the tap", async () => {
     const denied = mountRunHandler({ apiImpl: async () => { throw new Error("unauthorized"); } });
     await denied.click();
     assert.deepEqual(denied.toasts, ["Research failed: unauthorized"], "401 must keep its exact toast");
     assert.equal(denied.btn.disabled, false, "button must re-enable after a 401");
-    assert.equal(denied.btn.textContent, "Run triage now (briefs on cron)", "button label must restore after a 401");
-    const unconfigured = mountRunHandler({ workerUrl: "", apiImpl: async () => { throw new Error("must not POST without a worker URL"); } });
+    assert.equal(denied.btn.textContent, "Run idea triage now", "button label must restore after a 401");
+    const unconfigured = mountRunHandler({ workerUrl: "", apiImpl: async () => ({ status: "accepted", reason: "ok" }) });
     await unconfigured.click();
-    assert.deepEqual(unconfigured.toasts, ["Worker URL not configured (RESEARCH_WORKER_URL)."], "missing worker_url must keep its exact toast");
-    assert.equal(unconfigured.calls.length, 0, "missing worker_url must not POST");
+    assert.equal(unconfigured.calls.length, 1, "the server knows the worker, so an unset meta.worker_url must not block the POST");
     const tokenless = mountRunHandler({ token: "", apiImpl: async () => { throw new Error("must not POST without a token"); } });
     await tokenless.click();
     assert.deepEqual(tokenless.toasts, ["Enter the admin token first."], "missing token must keep its exact toast");
@@ -2181,8 +2220,8 @@ describe("manual triage through timed api (audit 2026-09-20-round3 Task 2)", () 
 
   it("the handler keeps no bare fetch beside api()", () => {
     const fn = js.slice(js.indexOf('$("#btn-run")'), js.indexOf("/* ---- read-only warnings"));
-    assert.ok(fn.includes("api(`${worker}/run`, {"), "handler must POST through api()");
-    assert.ok(!fn.includes("fetch(`${worker}/run`"), "handler must keep no bare fetch beside api()");
+    assert.ok(fn.includes('api("/api/run?job=ideas", {'), "handler must POST through api()");
+    assert.ok(!fn.includes("fetch("), "handler must keep no bare fetch beside api()");
     assert.ok(fn.includes("body.reason"), "handler must read the 202 reason");
     assert.ok(fn.includes("finally"), "button restore must live in a finally");
   });
@@ -2453,9 +2492,11 @@ describe("experiment modal revenue received-only (audit 2026-09-20-round7 Task 1
     assert.ok(modal.includes("counts toward lifetime revenue on save"), "revenue hint must name the lifetime-revenue effect");
   });
 
-  it("request shapes and payload keys stay byte-identical", () => {
+  it("request shapes and payload keys stay the same; the amount reads through the shared parser", () => {
     const modal = js.slice(js.indexOf("function openExperimentModal"), js.indexOf('$("#btn-add-exp")'));
-    assert.ok(modal.includes('revenue_cents: Math.max(0, Math.round(Number($("#m-revenue").value.trim()) * 100) || 0)'), "modal lost its revenue payload key or clamp");
+    assert.ok(modal.includes('const revenueRaw = $("#m-revenue").value.trim();'), "modal lost its revenue input read");
+    assert.ok(modal.includes("revenue_cents: revenueCents,"), "modal lost its revenue payload key");
+    assert.ok(modal.includes('if (revenueCents === null) return toast(moneyInputError("Revenue", revenueRaw));'), "unreadable revenue must stop the save");
   });
 
   it("README states the received-only rule beside the money-column docs", () => {
@@ -2476,9 +2517,11 @@ describe("experiment modal measured-spend labels (audit 2026-09-20-round8 Task 2
     assert.ok(!modal.includes('>Spent<input id="m-spent"'), "bare Spent label must be gone from the modal");
   });
 
-  it("request shapes and payload keys stay byte-identical", () => {
+  it("request shapes and payload keys stay the same; the spend reads through the shared parser", () => {
     const modal = js.slice(js.indexOf("function openExperimentModal"), js.indexOf('$("#btn-add-exp")'));
-    assert.ok(modal.includes('spent_cents: Math.max(0, Math.round(Number($("#m-spend").value.trim()) * 100) || 0)'), "modal lost its spend payload key or clamp");
+    assert.ok(modal.includes('const spendRaw = $("#m-spend").value.trim();'), "modal lost its spend input read");
+    assert.ok(modal.includes("spent_cents: spentCents,"), "modal lost its spend payload key");
+    assert.ok(modal.includes('if (spentCents === null) return toast(moneyInputError("Spend", spendRaw));'), "unreadable spend must stop the save");
     assert.ok(modal.includes('spent: $("#m-spent").value.trim()'), "modal lost its legacy spent payload key");
   });
 
@@ -2820,5 +2863,737 @@ describe("Log-experiment modal starter prefill (audit 2026-09-26-round3 Task 1)"
     assert.ok(modal.includes("exp?.name ||"), "edit mode lost its stored name");
     assert.ok(modal.includes("/api/experiments"), "modal lost its experiments write path");
     assert.ok(!modal.includes("/api/opportunities"), "modal must never touch opportunities (no status auto-move)");
+  });
+});
+
+// ---- Money cockpit (2026-10-16): the Today tab and the money/data-loss fixes ----
+
+// Whole-bundle harness: runs the shipped app.js against a small fake DOM,
+// fetch, timers and storage, so boot, the Today tab and the modal flows run
+// the real code. One selector always returns the same stub element; fetches
+// answer from `routes` ("METHOD path" or "path" -> [status, body]); timers
+// are recorded and run only when a test runs one.
+function bootDashboard({ token = "", storage = "memory", search = "", routes = {} } = {}) {
+  const els = new Map();
+  const fetches = [];
+  const timers = [];
+  const matches = (el, sel) => {
+    if (sel.startsWith(".")) return String(el.className || "").split(/\s+/).includes(sel.slice(1));
+    const attr = /^\[data-([a-z-]+)\]$/.exec(sel);
+    if (!attr) return false;
+    const key = attr[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    return Boolean(el.dataset && el.dataset[key] !== undefined);
+  };
+  const find = (root, sel) => {
+    for (const c of (root && root.children) || []) {
+      if (matches(c, sel)) return c;
+      const deep = find(c, sel);
+      if (deep) return deep;
+    }
+    return null;
+  };
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...c) => c.forEach((x) => set.add(x)),
+      remove: (...c) => c.forEach((x) => set.delete(x)),
+      toggle: (c, on) => { const want = on === undefined ? !set.has(c) : Boolean(on); if (want) set.add(c); else set.delete(c); return want; },
+      contains: (c) => set.has(c),
+    };
+  };
+  const makeEl = (tag = "div") => ({
+    tagName: tag.toUpperCase(), innerHTML: "", textContent: "", value: "", title: "", className: "",
+    disabled: false, open: false, dataset: {}, style: {}, children: [], listeners: {}, parentNode: null,
+    classList: makeClassList(),
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+    removeEventListener() {},
+    dispatch(type, extra = {}) {
+      const ev = { target: this, currentTarget: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...extra };
+      for (const fn of [...(this.listeners[type] || [])]) fn(ev);
+      return ev;
+    },
+    appendChild(c) {
+      if (c.parentNode && c.parentNode.children) c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
+      this.children.push(c);
+      c.parentNode = this;
+      return c;
+    },
+    insertBefore(c) { return this.appendChild(c); },
+    prepend(c) { this.children.unshift(c); c.parentNode = this; },
+    remove() {
+      if (this.parentNode && this.parentNode.children) this.parentNode.children = this.parentNode.children.filter((x) => x !== this);
+      this.parentNode = null;
+    },
+    replaceWith(n) { for (const [k, v] of els) if (v === this) els.set(k, n); },
+    cloneNode() { return makeEl(tag); },
+    setAttribute(k, v) { this[k] = String(v); },
+    getAttribute() { return null; },
+    focus() {},
+    scrollIntoView() {},
+    closest() { return null; },
+    querySelector(sel) { return find(this, sel); },
+    querySelectorAll() { return []; },
+    showModal() { this.open = true; },
+    close() { if (this.open) { this.open = false; this.dispatch("close"); } },
+    click() { this.dispatch("click"); },
+  });
+  const tabs = ["today", "priority", "experiments", "research"].map((name) => {
+    const t = makeEl("button");
+    t.dataset.tab = name;
+    return t;
+  });
+  const document = {
+    body: makeEl("body"),
+    activeElement: null,
+    querySelector(sel) { if (!els.has(sel)) els.set(sel, makeEl()); return els.get(sel); },
+    querySelectorAll(sel) { return sel === ".tab" ? tabs : []; },
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (text) => ({ textContent: text }),
+    addEventListener() {},
+  };
+  const store = new Map(token ? [["aimoney_admin", token]] : []);
+  const blocked = () => { throw new Error("SecurityError: storage is blocked"); };
+  const localStorage = storage === "blocked"
+    ? { getItem: blocked, setItem: blocked, removeItem: blocked }
+    : { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { store.set(k, String(v)); }, removeItem: (k) => { store.delete(k); } };
+  const fetch = async (path, init = {}) => {
+    const method = String(init.method || "GET").toUpperCase();
+    const call = { path: String(path), method, auth: (init.headers && init.headers.authorization) || "", body: init.body ? JSON.parse(init.body) : null };
+    fetches.push(call);
+    let hit = routes[`${method} ${call.path}`] ?? routes[call.path];
+    if (typeof hit === "function") hit = hit(call);
+    const [status, body] = hit || [200, {}];
+    return { ok: status >= 200 && status < 300, status, json: async () => body };
+  };
+  const setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
+  new Function("document", "localStorage", "location", "history", "fetch", "setTimeout", "clearTimeout", js)(
+    document, localStorage, { search, href: `https://aimoney.test/${search}` }, { replaceState() {} }, fetch, setTimeout, () => {});
+  const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r)); };
+  return { $: (sel) => document.querySelector(sel), document, tabs, fetches, timers, store, find, settle };
+}
+
+// A click on a Today button reaches the one delegated #today-root listener.
+const clickToday = (app, button) =>
+  app.$("#today-root").dispatch("click", { target: { closest: (sel) => (sel === "button[data-today-act]" ? button : null) } });
+const todayButton = (dataset, card = null) => ({ dataset, closest: (sel) => (sel === "[data-lead-id]" ? card : null) });
+const fetched = (app, method, path) => app.fetches.filter((f) => f.method === method && f.path === path);
+const adminSubnote = (app) => {
+  const p = app.$("#modal-form").children.find((c) => c.dataset && c.dataset.adminSubnote);
+  return p ? p.textContent : null;
+};
+
+// /api/today as the API returns it (functions/api/[[path]].js todaySummary).
+const todayFixture = () => ({
+  money: {
+    month: "2026-10", previous_month: "2026-09",
+    this_month: { NOK: 123456, USD: 123456 }, last_month: { EUR: 5000 },
+    all_time: { USD: 223456, NOK: 123456, EUR: 4750 },
+    by_source_this_month: { mercor: { USD: 123456 }, finn: { NOK: 123456 } },
+  },
+  recent_money: [
+    { id: 3, occurred_at: "2026-10-14T00:00:00Z", source: "mercor", line: "lead:12", kind: "income", amount_cents: 123456, currency: "USD", evidence: "Payout email <b>14 Oct</b>" },
+    { id: 2, occurred_at: "2026-10-02T00:00:00Z", source: "finn", line: "", kind: "income", amount_cents: 123456, currency: "NOK", evidence: "Vipps 2 Oct" },
+    { id: 1, occurred_at: "2026-09-20T00:00:00Z", source: "paypal", line: "", kind: "fee", amount_cents: -250, currency: "EUR", evidence: "PayPal fee" },
+  ],
+  leads: [
+    { id: 12, source: "mercor", kind: "labeling", title: "Norwegian expert", url: "https://work.mercor.com/jobs/1", pay_text: "$60/hr", pay_usd: 0, hourly_usd: 60, hours: 0, fit: 9, fit_note: "Native Norwegian", deadline: "2099-01-31", status: "new", notes: "", found_at: "2026-10-16T06:00:00Z", score: 54 },
+    { id: 13, source: "github-bounty", kind: "bounty", title: "Fix <script>alert(1)</script>", url: "javascript:alert(1)", pay_text: "", pay_usd: 500, hourly_usd: 0, hours: 0, fit: 6, fit_note: "", deadline: "2020-01-01", status: "new", found_at: "2026-10-15T06:00:00Z", score: 37.5 },
+  ],
+  in_progress: [
+    { id: 20, source: "doffin", kind: "consulting", title: "Power BI rammeavtale", url: "https://doffin.no/notices/1", pay_text: "", pay_usd: 0, hourly_usd: 0, hours: 0, fit: 6, fit_note: "", deadline: "", status: "applied", notes: "[2026-10-15 applied] sent via form", found_at: "2026-10-10T06:00:00Z", score: 24 },
+  ],
+  lead_counts: { new: 2, applied: 1 },
+  lines: [{ id: 5, slug: "csv-compare", title: "CSV Compare", status: "testing", next_step: "1. Post the demo\n2. Ask 3 users" }],
+  collector: { started_at: "2026-10-16T06:00:00Z", finished_at: "2026-10-16T06:01:00Z", status: "ok", added: 3, error: "" },
+  time: "2026-10-16T08:30:00Z",
+});
+
+describe("Today tab: the private default (money cockpit 2026-10-16)", () => {
+  it("is the first tab and the default: active in the served shell, its panel shown, the rest hidden", () => {
+    const tabs = [...html.matchAll(/<button class="tab[^"]*" data-tab="([a-z]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(tabs, ["today", "priority", "experiments", "research"], "Today must be the first tab");
+    assert.ok(html.includes('<button class="tab active" data-tab="today"'), "Today must carry the active class before JS runs");
+    assert.ok(html.includes('<section id="tab-today" class="tabpanel" '), "the Today panel must be visible before JS runs");
+    for (const n of ["priority", "experiments", "research"]) {
+      assert.ok(html.includes(`<section id="tab-${n}" class="tabpanel hidden"`), `#tab-${n} must start hidden`);
+    }
+    assert.ok(html.includes('<div id="today-root">'), "the Today panel lost its render root");
+    assert.ok(js.includes('const TAB_NAMES = ["today", "priority", "experiments", "research"]'), "activateTab must know the Today tab");
+    assert.ok(js.includes('activateTab(new URLSearchParams(location.search).get("tab") || "today", false)'), "Today must be the default without ?tab=");
+  });
+
+  it("boots onto Today with the opportunity formula hidden; a ?tab= deep link still wins", () => {
+    const app = bootDashboard();
+    assert.ok(!app.$("#tab-today").classList.contains("hidden"), "Today must show by default");
+    assert.ok(app.$("#tab-priority").classList.contains("hidden"), "Priority must hide by default");
+    assert.ok(app.$(".formula").classList.contains("hidden"), "the opportunity score formula must hide on Today");
+    const deep = bootDashboard({ search: "?tab=priority" });
+    assert.ok(deep.$("#tab-today").classList.contains("hidden"), "?tab=priority must hide Today");
+    assert.ok(!deep.$("#tab-priority").classList.contains("hidden"), "?tab=priority must show Priority");
+    assert.ok(!deep.$(".formula").classList.contains("hidden"), "the formula belongs to the Priority list");
+  });
+
+  it("without a token: one private card, no private read, and its button opens the admin modal with its own subnote", async () => {
+    const app = bootDashboard();
+    await app.settle();
+    const out = app.$("#today-root").innerHTML;
+    assert.ok(out.includes("Today is private"), `private card missing, got: ${out}`);
+    assert.equal(out.split('data-today-act="admin"').length - 1, 1, "the card must offer exactly one admin button");
+    assert.ok(!out.includes("Money received"), "no money section may render without a token");
+    assert.equal(fetched(app, "GET", "/api/today").length, 0, "no token, no private read");
+    clickToday(app, todayButton({ todayAct: "admin" }));
+    assert.ok(app.$("#modal").open, "the button must open the admin modal");
+    assert.equal(adminSubnote(app), "Enter the admin token to see your money and leads.");
+  });
+
+  it("with a token paints money, paid work, progress, lines and the collector, in that order", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()] } });
+    await app.settle();
+    const reads = fetched(app, "GET", "/api/today");
+    assert.equal(reads.length, 1, "boot must read Today once");
+    assert.equal(reads[0].auth, "Bearer tok", "Today reads carry the admin token");
+    const out = app.$("#today-root").innerHTML;
+    const at = ["Money received", "Paid work to pick up", "In progress", "Product lines", "Lead collector"].map((h) => out.indexOf(h));
+    assert.ok(at.every((i) => i !== -1), `a section is missing, got: ${at}`);
+    assert.deepEqual([...at].sort((a, b) => a - b), at, "sections must render in the spec order");
+    // Money: per currency, never converted; NOK the Norwegian way.
+    assert.ok(out.includes('This month · October 2026</span><span class="stat-value"><span class="money">$1,234.56</span> · <span class="money">1 234,56 kr</span>'), "this month must show each currency on its own");
+    assert.ok(out.includes("Last month · September 2026") && out.includes("EUR 50.00"), "last month lost its total");
+    assert.ok(out.includes("<b>finn</b> <span><span class=\"money\">1 234,56 kr</span>") && out.includes("<b>mercor</b> <span><span class=\"money\">$1,234.56</span>"), "this month by source lost a row");
+    assert.ok(out.includes('data-today-act="record"'), "Record money button missing");
+    assert.ok(out.includes("Only money with a receipt counts"), "the receipt rule must be stated");
+    assert.ok(out.includes('<td class="mono">2026-10-14</td>') && out.includes("mercor <span class=\"muted\">· lead:12</span>"), "latest money lost its date or source");
+    assert.ok(out.includes("Payout email &lt;b&gt;14 Oct&lt;/b&gt;") && !out.includes("<b>14 Oct</b>"), "evidence must be escaped");
+    assert.ok(out.includes("-EUR 2.50") && out.includes('<span class="pill st-paused">fee</span>'), "fees show negative with their kind");
+    // Paid work: ranked, linked (http only), pay, rate, score, fit tooltip, dates, actions.
+    assert.ok(out.includes('<a href="https://work.mercor.com/jobs/1" target="_blank" rel="noreferrer">Norwegian expert</a>'), "lead title must link with rel=noreferrer in a new tab");
+    assert.ok(out.includes("mercor · labeling · $60/hr"), "lead lost its source, kind or pay text");
+    assert.ok(out.includes('title="Hourly pay as the source states it">$60/h</span>'), "stated hourly pay must show as is");
+    assert.ok(out.includes('score <b class="mono">54</b>'), "lead lost its score");
+    assert.ok(out.includes('<span class="lead-fit" title="Native Norwegian">fit 9/10</span>'), "fit must carry fit_note as its tooltip");
+    assert.ok(out.includes("due 2099-01-31") && out.includes("found 2026-10-16"), "lead lost its deadline or found date");
+    assert.ok(out.includes("deadline 2020-01-01 passed"), "a past deadline must say so");
+    assert.ok(!out.includes("javascript:"), "a javascript: URL must never become a link");
+    assert.ok(out.includes("Fix &lt;script&gt;alert(1)&lt;/script&gt;"), "lead titles must be escaped");
+    assert.ok(out.includes("github-bounty · bounty · $500") && out.includes("≈ $63/h"), "a job price must show its estimated hourly rate");
+    assert.ok(out.includes('data-id="12" data-status="applied">Applied</button>') && out.includes('data-id="12" data-status="skipped">Skip</button>'), "new leads need Applied and Skip");
+    assert.ok(out.includes("2 new · 1 applied"), "lead counts missing");
+    // In progress: Doing, Won and Lost; the guessed rate says it is a guess.
+    assert.ok(out.includes('<span class="pill st-applied">applied</span>'), "in-progress leads show their status");
+    for (const s of ["doing", "won", "lost"]) assert.ok(out.includes(`data-id="20" data-status="${s}"`), `in-progress lead lost its ${s} action`);
+    assert.ok(!out.includes('data-id="20" data-status="applied"'), "an applied lead must not offer Applied again");
+    assert.ok(out.includes("≈ $80/h guess"), "unknown pay must read as a guess");
+    assert.ok(out.includes("Note: [2026-10-15 applied] sent via form"), "the latest note must show");
+    assert.ok(out.includes("Won only marks the lead"), "Won must say it records no money");
+    // Product lines and the collector.
+    assert.ok(out.includes('data-today-act="line" data-id="5">CSV Compare</button> <span class="pill st-testing">testing</span>'), "product line lost its title or status");
+    assert.ok(out.includes("Next: 1. Post the demo"), "product line lost its next step");
+    assert.ok(out.includes("Last run 2026-10-16 06:01 · ok · +3 leads"), "collector line lost its time, status or count");
+    assert.ok(out.includes('data-today-act="collect">Collect leads now</button>'), "Collect leads now button missing");
+  });
+
+  it("honest empty states when nothing is there yet", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, { money: { month: "2026-10", previous_month: "2026-09", this_month: {}, last_month: {}, all_time: {}, by_source_this_month: {} }, recent_money: [], leads: [], in_progress: [], lead_counts: {}, lines: [], collector: null, time: "2026-10-16T08:30:00Z" }] } });
+    await app.settle();
+    const out = app.$("#today-root").innerHTML;
+    for (const copy of ["nothing yet", "No money recorded this month yet.", "No money recorded yet.", "No new paid work right now.",
+      "Nothing applied for or in progress yet.", "No product line is testing or scaling yet.", "The lead collector has not run yet."]) {
+      assert.ok(out.includes(copy), `empty state missing: ${copy}`);
+    }
+    assert.ok(!out.includes("$0.00"), "an empty month must never print a fabricated $0.00");
+  });
+
+  it("a 401 with a token says the token is wrong and offers the admin modal, without an outage banner", async () => {
+    const app = bootDashboard({ token: "old", routes: { "/api/today": [401, { error: "admin token required" }] } });
+    await app.settle();
+    const out = app.$("#today-root").innerHTML;
+    assert.ok(out.includes("The admin token was refused"), `refused card missing, got: ${out}`);
+    assert.ok(out.includes('data-today-act="admin"'), "the refused card must offer the admin modal");
+    assert.ok(!app.$("#api-errors").innerHTML.includes("/api/today"), "a wrong token is not an outage");
+    clickToday(app, todayButton({ todayAct: "admin" }));
+    assert.equal(adminSubnote(app), "The saved token was refused (401). Enter the admin token again.");
+  });
+
+  it("other failures name /api/today in the error banner; Retry reloads it; a later failure keeps the last answer", async () => {
+    const routes = { "/api/today": [500, { error: "boom" }] };
+    const app = bootDashboard({ token: "tok", routes });
+    await app.settle();
+    assert.ok(app.$("#api-errors").innerHTML.includes("/api/today"), "the banner must name the failing endpoint");
+    assert.ok(app.$("#today-root").innerHTML.includes("Could not load Today: boom. See the banner above and retry."), "the card must point at the banner");
+    routes["/api/today"] = [200, todayFixture()];
+    app.$("#api-retry").click();
+    await app.settle();
+    assert.ok(app.$("#today-root").innerHTML.includes("Money received"), "Retry must reload Today");
+    assert.ok(!app.$("#api-errors").innerHTML.includes("/api/today"), "a good reload must clear its banner entry");
+    routes["/api/today"] = [500, { error: "boom again" }];
+    app.tabs[0].click();
+    await app.settle();
+    const out = app.$("#today-root").innerHTML;
+    assert.ok(out.includes("Could not refresh (boom again)") && out.includes("Money received"), "a failed refresh must keep the last answer, marked");
+  });
+
+  it("Applied opens an inline row; the optional note appends to the lead's notes in the same PATCH", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()], "PATCH /api/leads/12": [200, { id: 12, status: "applied" }] } });
+    await app.settle();
+    const card = app.document.createElement("li");
+    clickToday(app, todayButton({ todayAct: "lead", id: "12", status: "applied" }, card));
+    const row = app.find(card, ".lead-note-row");
+    assert.ok(row, "Applied must open the inline note row");
+    const [input, ok] = row.children;
+    assert.equal(ok.textContent, "Mark applied");
+    assert.equal(fetched(app, "PATCH", "/api/leads/12").length, 0, "nothing is written before the confirm");
+    input.value = "  Sent CV and portfolio  ";
+    ok.dispatch("click");
+    await app.settle();
+    const patch = fetched(app, "PATCH", "/api/leads/12");
+    assert.equal(patch.length, 1, "confirm must PATCH once");
+    assert.deepEqual(patch[0].body, { status: "applied", notes: `[${new Date().toISOString().slice(0, 10)} applied] Sent CV and portfolio` });
+    assert.equal(app.find(card, ".lead-note-row"), null, "the row closes on confirm");
+    assert.equal(fetched(app, "GET", "/api/today").length, 2, "a move must reload Today");
+    assert.equal(app.$("#toast").textContent, "Marked applied");
+  });
+
+  it("Skip with no note sends the status alone; Cancel writes nothing", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()] } });
+    await app.settle();
+    const card = app.document.createElement("li");
+    clickToday(app, todayButton({ todayAct: "lead", id: "12", status: "skipped" }, card));
+    const [, , cancel] = app.find(card, ".lead-note-row").children;
+    cancel.dispatch("click");
+    assert.equal(app.find(card, ".lead-note-row"), null, "Cancel must close the row");
+    clickToday(app, todayButton({ todayAct: "lead", id: "12", status: "skipped" }, card));
+    const [, ok] = app.find(card, ".lead-note-row").children;
+    ok.dispatch("click");
+    await app.settle();
+    const patch = fetched(app, "PATCH", "/api/leads/12");
+    assert.equal(patch.length, 1, "Cancel must not write; confirm must write once");
+    assert.deepEqual(patch[0].body, { status: "skipped" }, "an empty note sends the status alone");
+  });
+
+  it("Won only marks the lead: no money is recorded", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()] } });
+    await app.settle();
+    const card = app.document.createElement("li");
+    clickToday(app, todayButton({ todayAct: "lead", id: "20", status: "won" }, card));
+    const [, ok] = app.find(card, ".lead-note-row").children;
+    assert.equal(ok.textContent, "Mark won");
+    ok.dispatch("click");
+    await app.settle();
+    assert.deepEqual(fetched(app, "PATCH", "/api/leads/20").map((f) => f.body), [{ status: "won" }]);
+    assert.equal(app.fetches.filter((f) => f.path.startsWith("/api/money")).length, 0, "Won must never write the money ledger");
+    assert.ok(app.$("#toast").textContent.includes("Record the money when the payout arrives, with its receipt"), "Won must say where the money goes");
+  });
+
+  it("a note on a lead whose notes did not load refuses instead of overwriting", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()] } });
+    await app.settle();
+    const card = app.document.createElement("li");
+    clickToday(app, todayButton({ todayAct: "lead", id: "13", status: "applied" }, card));
+    const [input, ok] = app.find(card, ".lead-note-row").children;
+    input.value = "found on GitHub";
+    ok.dispatch("click");
+    await app.settle();
+    assert.equal(fetched(app, "PATCH", "/api/leads/13").length, 0, "unknown notes must not be overwritten");
+    assert.ok(app.$("#toast").textContent.startsWith("Not saved:"), "the refusal must say so");
+  });
+
+  it("Record money POSTs one event in its own currency, then reloads Today", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()], "POST /api/money": [200, { inserted: 1, duplicates: 0, rejected: [] }] } });
+    await app.settle();
+    clickToday(app, todayButton({ todayAct: "record" }));
+    assert.ok(app.$("#modal").open, "Record money must open the modal");
+    Object.assign(app.$("#m-amount"), { value: "1 200,50" });
+    Object.assign(app.$("#m-currency"), { value: "NOK" });
+    Object.assign(app.$("#m-date"), { value: "2026-10-14" });
+    Object.assign(app.$("#m-kind"), { value: "income" });
+    Object.assign(app.$("#m-msource"), { value: "finn" });
+    Object.assign(app.$("#m-evidence"), { value: "Vipps receipt 14 Oct" });
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await app.settle();
+    assert.deepEqual(fetched(app, "POST", "/api/money").map((f) => f.body), [
+      { source: "finn", amount_cents: 120050, currency: "NOK", occurred_at: "2026-10-14", evidence: "Vipps receipt 14 Oct", kind: "income" },
+    ]);
+    assert.equal(app.$("#modal").open, false, "a recorded event closes the modal");
+    assert.equal(app.$("#toast").textContent, "Recorded 1 200,50 kr from finn");
+    assert.equal(fetched(app, "GET", "/api/today").length, 2, "recording must reload Today");
+  });
+
+  it("Record money shows the rejected reasons and stays open; unreadable or missing input never POSTs", async () => {
+    const app = bootDashboard({ token: "tok", routes: {
+      "/api/today": [200, todayFixture()],
+      "POST /api/money": [400, { inserted: 0, duplicates: 0, rejected: [{ index: 0, error: "amount_cents is too large (cents, not dollars?)" }] }],
+    } });
+    await app.settle();
+    clickToday(app, todayButton({ todayAct: "record" }));
+    const fill = (amount, evidence) => {
+      Object.assign(app.$("#m-amount"), { value: amount });
+      Object.assign(app.$("#m-currency"), { value: "USD" });
+      Object.assign(app.$("#m-date"), { value: "2026-10-14" });
+      Object.assign(app.$("#m-kind"), { value: "income" });
+      Object.assign(app.$("#m-msource"), { value: "mercor" });
+      Object.assign(app.$("#m-evidence"), { value: evidence });
+      app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    };
+    fill("12abc", "Payout email");
+    await app.settle();
+    assert.ok(app.$("#toast").textContent.startsWith('Amount "12abc" is not an amount.'), `got: ${app.$("#toast").textContent}`);
+    fill("500", "   ");
+    await app.settle();
+    assert.ok(app.$("#toast").textContent.includes("only money with a receipt counts"), "missing evidence must be refused before the POST");
+    assert.equal(fetched(app, "POST", "/api/money").length, 0, "nothing reaches the ledger without an amount and a receipt");
+    fill("900000", "Payout email");
+    await app.settle();
+    assert.equal(fetched(app, "POST", "/api/money").length, 1);
+    assert.equal(app.$("#toast").textContent, "Not recorded: amount_cents is too large (cents, not dollars?)");
+    assert.ok(app.$("#modal").open, "a rejected event keeps the modal open for a fix");
+  });
+
+  it("Collect leads now POSTs the leads job and reloads Today after a short delay", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()], "POST /api/run?job=leads": [202, { status: "accepted", job: "leads", worker_status: 202 }] } });
+    await app.settle();
+    const btn = todayButton({ todayAct: "collect" });
+    clickToday(app, btn);
+    await app.settle();
+    assert.equal(fetched(app, "POST", "/api/run?job=leads").length, 1, "the button must trigger the leads job once");
+    assert.equal(btn.textContent, "Collect leads now", "the button restores after the 202");
+    const delayed = app.timers.filter((t) => t.ms === 10000);
+    assert.equal(delayed.length, 1, "exactly one delayed reload");
+    assert.equal(fetched(app, "GET", "/api/today").length, 1, "no immediate reload: the run lands after the 202");
+    delayed[0].fn();
+    await app.settle();
+    assert.equal(fetched(app, "GET", "/api/today").length, 2, "the delayed reload must re-read Today");
+  });
+});
+
+describe("dashboard fixes (money cockpit 2026-10-16)", () => {
+  it("a: each modal gets a fresh form, so earlier submit handlers never run again", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "POST /api/opportunities": [201, { id: 1 }] } });
+    await app.settle();
+    app.$("#btn-add-exp").click();
+    const first = app.$("#modal-form");
+    assert.equal((first.listeners.submit || []).length, 1, "the experiment modal owns one submit handler");
+    app.$("#modal").close(); // Esc: no submit event, so a once-listener would survive
+    app.$("#btn-add").click();
+    const second = app.$("#modal-form");
+    assert.notEqual(second, first, "showModal must replace the form node");
+    assert.equal((second.listeners.submit || []).length, 1, "the new form starts with only its own handler");
+    Object.assign(app.$("#m-title"), { value: "New idea" });
+    second.dispatch("submit", { submitter: { id: "m-save" } });
+    await app.settle();
+    assert.equal(fetched(app, "POST", "/api/opportunities").length, 1, "Add must POST once");
+    assert.equal(fetched(app, "POST", "/api/experiments").length, 0, "the closed experiment modal's handler must not run");
+    const show = js.slice(js.indexOf("function showModal"), js.indexOf("// Token modal, reused"));
+    assert.ok(show.includes("cloneNode(false)") && show.includes("replaceWith(f)"), "showModal must swap in a fresh form node");
+  });
+
+  it("b: the money parser reads every shape a person types", () => {
+    const start = js.indexOf("const MONEY_MARKS_RE");
+    const end = js.indexOf("const groupThousands", start);
+    assert.ok(start !== -1 && end > start, "app.js lost the money parser block");
+    const { parseMoneyInput, moneyInputError } = new Function(`${js.slice(start, end)}\nreturn { parseMoneyInput, moneyInputError };`)();
+    const cases = {
+      "500": 50000, "500,50": 50050, "500.5": 50050, "1 200": 120000, "1,200": 120000, "1.200": 120000,
+      "1,200.50": 120050, "1.200,50": 120050, "1 200,50": 120050, "$500": 50000, "$ 1,234.56": 123456,
+      "kr 500": 50000, "500 kr": 50000, "NOK 1 200,-": 120000, "500,-": 50000, "USD 99.99": 9999,
+      "€12": 1200, "£9.50": 950, "0": 0, "0,99": 99, ",5": 50, "1 234,56": 123456, "12 345 678": 1234567800,
+    };
+    for (const [raw, cents] of Object.entries(cases)) assert.equal(parseMoneyInput(raw), cents, `parseMoneyInput(${JSON.stringify(raw)})`);
+    for (const raw of ["", "   ", "abc", "500 dollars", "5OO", "-500", "1,200,50", "1.2345", "1,2000", "12abc", "1e3", "$", "5,", null, undefined]) {
+      assert.equal(parseMoneyInput(raw), null, `parseMoneyInput(${JSON.stringify(raw)}) must be null`);
+    }
+    assert.equal(moneyInputError("Revenue", "abc"), 'Revenue "abc" is not an amount. Type it like 500, 500,50, 1 200 or $500.');
+  });
+
+  it("b: money shows in its own currency: 1 234,56 kr, $1,234.56, others with their code", () => {
+    const start = js.indexOf("const groupThousands");
+    const end = js.indexOf("const meter = ", start);
+    const { fmtMoney, currencyParts } = new Function(`${js.slice(start, end)}\nreturn { fmtMoney, currencyParts };`)();
+    assert.equal(fmtMoney(123456, "NOK"), "1 234,56 kr");
+    assert.equal(fmtMoney(123456, "USD"), "$1,234.56");
+    assert.equal(fmtMoney(123456, "EUR"), "EUR 1,234.56");
+    assert.equal(fmtMoney(5, "USD"), "$0.05");
+    assert.equal(fmtMoney(-250, "GBP"), "-GBP 2.50");
+    assert.equal(fmtMoney(100000000, "NOK"), "1 000 000,00 kr");
+    assert.equal(fmtMoney(undefined, "USD"), "unknown");
+    assert.deepEqual(currencyParts({ EUR: 100, NOK: 200, USD: 300, SEK: 400 }), ["$3.00", "2,00 kr", "EUR 1.00", "SEK 4.00"]);
+    assert.deepEqual(currencyParts(null), []);
+  });
+
+  // inlineWinClose extracted with the parser and a tiny fake DOM.
+  function runWinRow(values) {
+    const pStart = js.indexOf("const MONEY_MARKS_RE");
+    const pEnd = js.indexOf("const groupThousands", pStart);
+    const start = js.indexOf("function inlineWinClose");
+    const end = js.indexOf("function cleanUnreviewed", start);
+    const make = (tag) => ({
+      tagName: tag.toUpperCase(), dataset: {}, listeners: {}, children: [], value: "", parentNode: null,
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+      setAttribute(k, v) { this[k] = v; },
+      appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+      querySelector(sel) { return sel === "[data-pm-input]" ? this.children.flatMap((c) => [c, ...c.children]).find((c) => c.dataset.pmInput) || null : null; },
+      remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = null; },
+      focus() {},
+    });
+    const container = make("div");
+    const toasts = [];
+    const submits = [];
+    const inlineWinClose = new Function("document", "toast", `${js.slice(pStart, pEnd)}\n${js.slice(start, end)}\nreturn inlineWinClose;`)(
+      { createElement: make }, (m) => toasts.push(m));
+    inlineWinClose(container, { label: "pm", confirmText: "Win", onSubmit: (...args) => submits.push(args), cancelToast: "Win cancelled" });
+    const [amount, spend, source, line, ok] = container.children[0].children;
+    amount.value = values.amount ?? "";
+    spend.value = values.spend ?? "";
+    source.value = values.source ?? "";
+    line.value = values.line ?? "";
+    ok.listeners.click[0]({ stopPropagation() {} });
+    return { toasts, submits, open: container.children.length === 1 };
+  }
+
+  it("b: Win reads 500,50, 1,200, $500 and kr 500 as money and sends nothing for empty fields", () => {
+    assert.deepEqual(runWinRow({ amount: "500,50", line: "Shipped" }).submits, [["Shipped", 50050, "", null]]);
+    assert.deepEqual(runWinRow({ amount: "1,200", spend: "12,5", source: " Gumroad ", line: "x" }).submits, [["x", 120000, "Gumroad", 1250]]);
+    assert.deepEqual(runWinRow({ amount: "$500", line: "x" }).submits, [["x", 50000, "", null]]);
+    assert.deepEqual(runWinRow({ amount: "kr 500", line: "x" }).submits, [["x", 50000, "", null]]);
+    assert.deepEqual(runWinRow({ amount: "", line: "x" }).submits, [["x", null, "", null]], "an empty amount must send no revenue");
+  });
+
+  it("b: unreadable Win amounts toast and keep the row open; an empty post-mortem still cancels", () => {
+    const bad = runWinRow({ amount: "abc", line: "x" });
+    assert.deepEqual(bad.submits, [], "an unreadable amount must not close as won");
+    assert.ok(bad.open, "the row must stay open for a fix");
+    assert.ok(bad.toasts[0].startsWith('Revenue "abc" is not an amount.'), `got: ${bad.toasts[0]}`);
+    const badSpend = runWinRow({ amount: "500", spend: "ten", line: "x" });
+    assert.deepEqual(badSpend.submits, []);
+    assert.ok(badSpend.open && badSpend.toasts[0].startsWith('Spend "ten" is not an amount.'));
+    const cancelled = runWinRow({ amount: "abc", line: "" });
+    assert.deepEqual(cancelled.toasts, ["Win cancelled"], "an empty post-mortem cancels exactly as before");
+    assert.equal(cancelled.open, false);
+  });
+
+  it("b: Win sends revenue_cents, revenue_source and spent_cents only when they were typed", async () => {
+    const start = js.indexOf("async function winExperiment");
+    const end = js.indexOf("function renderExperiments", start);
+    const bodies = [];
+    let onSubmit = null;
+    const winExperiment = new Function("state", "api", "toast", "openAdminModal", "inlineWinClose", "refreshTargets",
+      "droppedSourceOf", "droppedSourceSuffix", "missingMoneyColumnHint", "document",
+      `${js.slice(start, end)}\nreturn winExperiment;`)(
+      { token: "t" }, async (path, opts) => { bodies.push(JSON.parse(opts.body)); return {}; }, () => {}, () => {},
+      (container, opts) => { onSubmit = opts.onSubmit; return true; }, async () => {}, () => false, "", () => "",
+      { querySelector: () => null, body: {} });
+    await winExperiment(4, null);
+    await onSubmit("Shipped", null, "", null);
+    assert.deepEqual(bodies[0], { status: "won", result: "Shipped", post_mortem: "Shipped" }, "empty fields must keep the stored amounts");
+    await onSubmit("Shipped", 50050, "Gumroad", 1200);
+    assert.deepEqual(bodies[1], { status: "won", result: "Shipped", post_mortem: "Shipped", revenue_cents: 50050, revenue_source: "Gumroad", spent_cents: 1200 });
+  });
+
+  it("b: the experiment modal refuses unreadable money and saves 1.200,50 as 120050 cents", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "POST /api/experiments": [201, { id: 9 }] } });
+    await app.settle();
+    app.$("#btn-add-exp").click();
+    Object.assign(app.$("#m-name"), { value: "Starter" });
+    Object.assign(app.$("#m-revenue"), { value: "500 dollars" });
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await app.settle();
+    assert.equal(fetched(app, "POST", "/api/experiments").length, 0, "unreadable revenue must stop the save");
+    assert.ok(app.$("#toast").textContent.startsWith('Revenue "500 dollars" is not an amount.'));
+    assert.ok(app.$("#modal").open, "the modal stays open for a fix");
+    Object.assign(app.$("#m-revenue"), { value: "1.200,50" });
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await app.settle();
+    const posts = fetched(app, "POST", "/api/experiments");
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].body.revenue_cents, 120050);
+    assert.equal(posts[0].body.spent_cents, 0, "an empty field in the modal means 0, as it shows");
+  });
+
+  // Vet + Kill extracted with their helpers; a stub refresh swaps the list
+  // rows for note-less copies, as the real list payload does.
+  function mountVerdicts({ refreshDuringGet = false } = {}) {
+    const vStart = js.indexOf("function cleanUnreviewed");
+    const vEnd = js.indexOf("const DETAIL_CACHE_TTL_MS", vStart);
+    const fStart = js.indexOf("async function fetchDetailForWrite");
+    const fEnd = js.indexOf("async function vetAndLogStarter", fStart);
+    const kStart = js.indexOf("async function killOpportunity");
+    const kEnd = js.indexOf("/* ---- review triage mode", kStart);
+    const state = { token: "t", reviewList: [{ id: 7 }], opportunities: [{ id: 7 }], detail: null, reviewOnly: false };
+    const listRefresh = () => { state.reviewList = [{ id: 7 }]; state.opportunities = [{ id: 7 }]; };
+    const patches = [];
+    const toasts = [];
+    let postMortem = null;
+    const api = async (path, opts = {}) => {
+      if (!opts.method) {
+        if (refreshDuringGet) listRefresh();
+        return { opportunity: { notes: "Agent proposal — UNREVIEWED\n[2026-10-01 you] keep this context" } };
+      }
+      patches.push({ path, body: JSON.parse(opts.body) });
+      return { id: 7 };
+    };
+    const shipped = new Function("state", "api", "toast", "openAdminModal", "prefetchReviewDetail", "nextReviewId",
+      "getCachedDetailNotes", "setCachedDetailNotes", "refreshTargets", "refreshReview", "renderLedger",
+      "advanceReviewFocus", "openExperimentModal", "inlinePostMortem", "openDrawer", "document",
+      `${js.slice(vStart, vEnd)}\n${js.slice(fStart, fEnd)}\n${js.slice(kStart, kEnd)}\nreturn { vetOpportunity, vetOpportunityInner, killOpportunity };`)(
+      state, api, (m) => toasts.push(m), () => {}, () => {}, () => null, () => null, () => {},
+      async () => {}, async () => {}, () => {}, () => {}, () => {},
+      (container, opts) => { postMortem = opts.onSubmit; return true; }, () => {}, { querySelector: () => null, body: {} });
+    return { state, patches, toasts, shipped, listRefresh, submitPostMortem: (pm) => postMortem(pm) };
+  }
+
+  it("c: a refresh during Vet's detail GET no longer wipes the notes", async () => {
+    const m = mountVerdicts({ refreshDuringGet: true });
+    await m.shipped.vetOpportunity(7);
+    assert.equal(m.patches.length, 1, "Vet must PATCH once");
+    assert.ok(m.patches[0].body.notes.includes("keep this context"), `Vet must write from the fetched notes, got: ${m.patches[0].body.notes}`);
+    assert.ok(m.patches[0].body.notes.includes("vetted] Human vetted; cap lifted."), "the vetted tag must still append");
+  });
+
+  it("c: a refresh while the kill post-mortem is typed no longer wipes the notes", async () => {
+    const m = mountVerdicts();
+    await m.shipped.killOpportunity(7, null);
+    m.listRefresh();
+    await m.submitPostMortem("Dead market");
+    assert.equal(m.patches.length, 1, "Kill must PATCH once");
+    assert.equal(m.patches[0].body.status, "killed");
+    assert.ok(m.patches[0].body.notes.includes("keep this context"), `Kill must write from the fetched notes, got: ${m.patches[0].body.notes}`);
+    assert.ok(m.patches[0].body.notes.includes("killed] Dead market"), "the post-mortem must still append");
+  });
+
+  it("c: unknown notes refuse to PATCH", async () => {
+    const m = mountVerdicts();
+    await m.shipped.vetOpportunityInner(7);
+    assert.equal(m.patches.length, 0, "a note-less list row must never be written from");
+    assert.ok(m.toasts[0].startsWith("Vet failed: the notes did not load"), `got: ${m.toasts[0]}`);
+  });
+
+  it("d: briefHtml survives text, object and null-holding numbers and filters unsafe source links", () => {
+    const escStart = js.indexOf("const esc = ");
+    const escEnd = js.indexOf("// Only plain web links", escStart);
+    const safeStart = js.indexOf("const safeUrl");
+    const safeEnd = js.indexOf("const API_READ_TIMEOUT_MS", safeStart);
+    const start = js.indexOf("const briefList");
+    const end = js.indexOf("// Drawer skills", start);
+    assert.ok(escStart !== -1 && safeStart !== -1 && start !== -1 && end > start, "app.js lost a brief helper boundary");
+    const briefHtml = new Function(`${js.slice(escStart, escEnd)}\n${js.slice(safeStart, safeEnd)}\n${js.slice(start, end)}\nreturn briefHtml;`)();
+    const brief = (over) => ({ summary: "S", what_works: "W", risks: "R", first_steps: "F", version: 1, author: "agent", created_at: "2026-10-16", numbers_json: "[]", sources_json: "[]", ...over });
+    const text = briefHtml(brief({ numbers_json: JSON.stringify("No verified numbers for this niche.") }));
+    assert.ok(text.includes("• No verified numbers for this niche."), "a text value renders as one item");
+    for (const raw of [JSON.stringify({ claim: "x" }), "42", "null", "true", "{bad json", JSON.stringify([null, { note: "no claim" }])]) {
+      assert.doesNotThrow(() => briefHtml(brief({ numbers_json: raw, sources_json: raw })), `numbers_json ${raw} must not throw`);
+    }
+    const mixed = briefHtml(brief({ numbers_json: JSON.stringify([null, { claim: "Top sellers clear $2k/mo", source: "Gumroad" }, "plain line"]) }));
+    assert.ok(mixed.includes("• Top sellers clear $2k/mo — Gumroad") && mixed.includes("• plain line"), `list items lost, got: ${mixed}`);
+    assert.ok(!mixed.includes("null"), "null items must be skipped");
+    const srcs = briefHtml(brief({ sources_json: JSON.stringify([null, { title: "HN", url: "https://news.ycombinator.com/item?id=1" }, { title: "Bad", url: "javascript:alert(1)" }, "plain source"]) }));
+    assert.ok(srcs.includes('<a href="https://news.ycombinator.com/item?id=1" target="_blank" rel="noreferrer">HN</a>'), "web sources must stay links");
+    assert.ok(!srcs.includes("javascript:"), "a javascript: source must never become a link");
+    assert.ok(srcs.includes("Bad") && srcs.includes("plain source"), "unsafe or plain sources render as text");
+  });
+
+  it("e: holding V or K fires one verdict, not one per auto-repeat", () => {
+    const start = js.indexOf("function handleReviewKey");
+    const end = js.indexOf('document.addEventListener("keydown", handleReviewKey)', start);
+    const vets = [];
+    const kills = [];
+    const handle = new Function("state", "focusedReviewId", "vetOpportunity", "killOpportunity", "document",
+      `${js.slice(start, end)}\nreturn handleReviewKey;`)(
+      { reviewOnly: true }, () => 7, (id) => vets.push(id), (id) => kills.push(id), { querySelector: () => null });
+    const key = (k, repeat) => ({ key: k, repeat, target: { tagName: "TR", closest: () => null }, preventDefault() {} });
+    handle(key("v", false));
+    handle(key("v", true));
+    handle(key("v", true));
+    handle(key("k", false));
+    handle(key("k", true));
+    assert.deepEqual(vets, [7], "a held V must vet once");
+    assert.deepEqual(kills, [7], "a held K must open one post-mortem");
+  });
+
+  it("f: a toast shows inside the open dialog and returns to <body> when it closes", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()] } });
+    await app.settle();
+    clickToday(app, todayButton({ todayAct: "record" }));
+    Object.assign(app.$("#m-amount"), { value: "abc" });
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    assert.equal(app.$("#toast").parentNode, app.$("#modal"), "the toast must render inside the open dialog (the top layer)");
+    app.$("#modal").close();
+    assert.equal(app.$("#toast").parentNode, app.document.body, "closing the dialog must hand the toast back to <body>");
+    assert.ok(js.includes('$("#modal").addEventListener("close", () => placeToast($("#toast")));'), "the close listener must move the toast back");
+  });
+
+  it("g: the suggested rescore hides once applied and comes back only for a newer outcome", () => {
+    const start = js.indexOf("const rescoreAppliedLine");
+    const end = js.indexOf("function renderAdminZone", start);
+    assert.ok(start !== -1 && end > start, "app.js lost the rescore block");
+    const { suggestRescore, rescoreAppliedLine } = new Function(`${js.slice(start, end)}\nreturn { suggestRescore, rescoreAppliedLine };`)();
+    const exps = [{ id: 31, status: "won", name: "Spec-ad sprint", ended_at: "2026-10-10" }];
+    const s = suggestRescore({ value: 5, confidence: 4, notes: "seed" }, exps);
+    assert.deepEqual(s.to, { value: 6, confidence: 5 });
+    assert.equal(s.id, 31);
+    // Apply re-renders the drawer from the new scores and notes.
+    const applied = { value: 6, confidence: 5, notes: `seed\n[2026-10-16 rescore] ${rescoreAppliedLine(s)}: value 5→6, confidence 4→5.` };
+    assert.equal(suggestRescore(applied, exps), null, "an applied suggestion must not be offered again");
+    const legacy = { value: 6, confidence: 5, notes: 'seed\n[2026-10-01 rescore] Applied outcome suggestion from "Spec-ad sprint" (won): value 5→6, confidence 4→5.' };
+    assert.equal(suggestRescore(legacy, exps), null, "lines written before the experiment id was added still count");
+    const later = [...exps, { id: 40, status: "lost", name: "Spec-ad sprint", ended_at: "2026-10-15" }];
+    assert.ok(suggestRescore(applied, later), "a newer outcome is a new suggestion");
+    const admin = js.slice(js.indexOf("function renderAdminZone"), js.indexOf("/* ---- modals ---- */"));
+    assert.ok(admin.includes("${rescoreAppliedLine(suggestion)}"), "apply must write the line suggestRescore checks");
+    assert.ok(admin.includes("applySuggest.disabled = true"), "apply must not fire twice while its PATCH runs");
+  });
+
+  it("i: blocked browser storage never stops the page, and the token still works for the tab", async () => {
+    let app;
+    assert.doesNotThrow(() => { app = bootDashboard({ storage: "blocked" }); }, "a throwing localStorage must not abort the script");
+    await app.settle();
+    assert.ok(app.$("#today-root").innerHTML.includes("Today is private"), "boot must still paint Today");
+    clickToday(app, todayButton({ todayAct: "admin" }));
+    Object.assign(app.$("#m-token"), { value: "tok" });
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await app.settle();
+    assert.equal(app.$("#toast").textContent, "Admin unlocked for this tab only (browser storage is blocked)");
+    const reads = fetched(app, "GET", "/api/today");
+    assert.equal(reads.length, 1, "a new token must load Today");
+    assert.equal(reads[0].auth, "Bearer tok");
+  });
+
+  it("i: every direct storage call sits in a try", () => {
+    assert.equal(js.split("localStorage.").length - 1, 5, "only the three wrappers and the two last-good calls may touch localStorage");
+    for (const name of ["function storageGet", "function storageSet", "function storageRemove"]) {
+      const at = js.indexOf(name);
+      assert.ok(at !== -1 && js.slice(at, js.indexOf("\n}", at)).includes("try {"), `${name} must wrap its call in a try`);
+    }
+    const lastGood = js.slice(js.indexOf("const readLastGood"), js.indexOf("function paintLastGood"));
+    assert.equal(lastGood.split("try {").length - 1, 2, "the last-good read and write keep their own try");
+    assert.ok(js.includes('token: storageGet("aimoney_admin") || ""'), "the boot token read must use the wrapper");
+  });
+
+  it("a new token reloads Today and locking takes the private data off screen", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()] } });
+    await app.settle();
+    assert.ok(app.$("#today-root").innerHTML.includes("Money received"));
+    app.$("#btn-admin").click();
+    Object.assign(app.$("#m-token"), { value: "" });
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await app.settle();
+    assert.ok(app.$("#today-root").innerHTML.includes("Today is private"), "locking must replace the money on screen");
+    assert.equal(app.store.has("aimoney_admin"), false, "locking must forget the stored token");
+  });
+
+  it("Today's lead rate mirrors leadHourly in worker/src/lib.js", async () => {
+    const lib = await import(new URL("../worker/src/lib.js", import.meta.url).href);
+    const start = js.indexOf("const LEAD_KIND_HOURS");
+    const end = js.indexOf("const usdWhole", start);
+    assert.ok(start !== -1 && end > start, "app.js lost the lead-rate block");
+    const leadHourlyEstimate = new Function(`${js.slice(start, end)}\nreturn leadHourlyEstimate;`)();
+    const shapes = [{}, { hourly_usd: 45 }, { pay_usd: 300 }, { pay_usd: 300, hours: 2 }, { hours: 3 }, { pay_usd: 1200, hourly_usd: 0, hours: 0 }, { pay_usd: 150, hours: 0.5 }];
+    for (const kind of [...lib.LEAD_KINDS, "unknown"]) {
+      for (const shape of shapes) {
+        const lead = { kind, fit: 7, ...shape };
+        const want = lib.leadHourly(lead);
+        const got = leadHourlyEstimate(lead);
+        assert.equal(got.usd, want.usd, `${JSON.stringify(lead)} usd`);
+        assert.equal(got.known, want.known, `${JSON.stringify(lead)} known`);
+      }
+    }
   });
 });

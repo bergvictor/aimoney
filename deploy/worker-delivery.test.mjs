@@ -10,13 +10,15 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const manifest=JSON.parse(await fs.readFile(path.join(root,'deploy/worker-delivery.json'),'utf8'));
 const revision='8a0d7eab88e1dd896f7d2e9806879be3c729e899';
 const settings=()=>({bindings:[{name:'ADMIN_TOKEN',type:'secret_text'},{name:'AI',type:'ai',project:'<catalog>'},{name:'DB',type:'d1',id:'5f04098c-cb7c-4464-b8ae-e9063392ab70'}],compatibility_date:'2026-05-01',compatibility_flags:['nodejs_compat'],logpush:false,tail_consumers:[]});
-const schedules=()=>({schedules:[]}); // research agent paused 2026-10-16: the live worker has no cron trigger
+const crons=['13 */6 * * *','33 */6 * * *','53 5,17 * * *']; // lead collector groups since 2026-10-16
+const schedules=()=>({schedules:[{cron:'53 5,17 * * *',created_on:'2026-10-16T09:00:00Z'},{cron:'13 */6 * * *'},{cron:'33 */6 * * *'}]}); // read back in any order
 const clone=value=>JSON.parse(JSON.stringify(value));
 const fails=(fn,category)=>assert.throws(fn,error=>error instanceof delivery.DeliveryError&&error.diagnostic.category===category);
 test('manifest target, source branch, exact page artifacts and supported pins are fixed',()=>{
   assert.equal(delivery.validateManifest(manifest),manifest);
   for(const mutate of [m=>m.source.branch='main',m=>m.cloudflare.worker='other',m=>m.tooling.wrangler_version='latest',
-    m=>m.associated_pages.public_artifacts[0].path='https://other.example/',m=>m.build.archive_paths.push('.env')]) {
+    m=>m.associated_pages.public_artifacts[0].path='https://other.example/',m=>m.build.archive_paths.push('.env'),
+    m=>m.cloudflare.crons=[],m=>m.cloudflare.crons=['0 */6 * * *'],m=>m.build.archive_paths.splice(m.build.archive_paths.indexOf('worker/src/leads.js'),1)]) {
     const m=clone(manifest);mutate(m);assert.throws(()=>delivery.validateManifest(m),delivery.DeliveryError);
   }
 });
@@ -50,7 +52,7 @@ test('provider baseline preserves exact existing AI, D1, secret name, compatibil
   const b=settings();b.observability={enabled:false};
   const proof=delivery.settingsInventory(b,schedules(),manifest);
   delivery.assertConfiguration(a,proof);
-  assert.equal(a.bindings.length,3);assert.deepEqual(a.crons,[]);
+  assert.equal(a.bindings.length,3);assert.deepEqual(a.crons,crons);
   assert.equal(JSON.stringify(a).includes('secret value'),false);
 });
 test('unknown settings, secret/binding drift, revision override and observability enablement fail closed',()=>{
@@ -61,15 +63,23 @@ test('unknown settings, secret/binding drift, revision override and observabilit
     const s=settings();mutate(s);assert.throws(()=>delivery.settingsInventory(s,schedules(),manifest),delivery.DeliveryError);
   }
   fails(()=>delivery.settingsInventory(settings(),{schedules:[{cron:'* * * * *'}]},manifest),'cron-drift');
-  fails(()=>delivery.settingsInventory(settings(),{schedules:[{cron:'0 */6 * * *'}]},manifest),'cron-drift'); // a re-added 6-hourly cron is drift while paused
+  fails(()=>delivery.settingsInventory(settings(),{schedules:[{cron:'0 */6 * * *'}]},manifest),'cron-drift'); // the retired research cadence
+  fails(()=>delivery.settingsInventory(settings(),{schedules:[]},manifest),'cron-drift'); // triggers removed
+  fails(()=>delivery.settingsInventory(settings(),{schedules:crons.slice(1).map(cron=>({cron}))},manifest),'cron-drift'); // a group dropped
+  fails(()=>delivery.settingsInventory(settings(),{schedules:[...crons,'0 */6 * * *'].map(cron=>({cron}))},manifest),'cron-drift'); // an extra trigger
 });
 test('configuration digest detects changes while ignoring provider schedule timestamps',()=>{
   const before=delivery.settingsInventory(settings(),schedules(),manifest);
   const after=clone(before);after.configuration_sha256='0'.repeat(64);
   fails(()=>delivery.assertConfiguration(before,after),'changed-during-delivery');
-  const cronManifest=clone(manifest);cronManifest.cloudflare.crons=['0 */6 * * *'];
-  const withCron=delivery.settingsInventory(settings(),{schedules:[{cron:'0 */6 * * *',created_on:'old',modified_on:'later'}]},cronManifest);
-  delivery.assertConfiguration(withCron,delivery.settingsInventory(settings(),{schedules:[{cron:'0 */6 * * *',modified_on:'new'}]},cronManifest));
+  const withCron=delivery.settingsInventory(settings(),{schedules:crons.map(cron=>({cron,created_on:'old',modified_on:'later'}))},manifest);
+  delivery.assertConfiguration(withCron,delivery.settingsInventory(settings(),{schedules:[...crons].reverse().map(cron=>({cron,modified_on:'new'}))},manifest));
+});
+test('worker/wrangler.toml carries the pinned cron line and the archive carries the lead collector',async()=>{
+  const toml=await fs.readFile(path.join(root,'worker/wrangler.toml'));
+  assert.equal(delivery.sha256(toml),manifest.build.source_config_sha256);assert.equal(toml.includes(Buffer.from('\r')),false);
+  assert.ok(toml.toString('utf8').split('\n').includes('crons = ["13 */6 * * *", "33 */6 * * *", "53 5,17 * * *"]'));
+  assert.deepEqual(manifest.cloudflare.crons,crons);assert.ok(manifest.build.archive_paths.includes('worker/src/leads.js'));
 });
 test('active UUID requires single100percent traffic and exact full Git annotation',()=>{
   assert.equal(delivery.activeVersion({deployments:[{versions:[{percentage:100,version_id:'version-1'}]}]}),'version-1');

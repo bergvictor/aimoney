@@ -207,6 +207,50 @@ footer {
   color: var(--amber); background: var(--amber-wash);
   border-radius: 4px; padding: 2px 6px; margin-left: 6px;
 }
+
+/* Today: money received and paid work to pick up (private). */
+.today-block { border-top: 1px solid var(--line); padding: 16px 0 18px; }
+.today-block:first-child, .today-stale + .today-block { border-top: none; padding-top: 2px; }
+.today-head { display: flex; justify-content: space-between; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.today-block h2, .today-card h2 { font-family: var(--serif); font-size: 22px; line-height: 1.2; margin: 0; }
+.today-block h3 { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 16px 0 6px; }
+.today-lede { margin: 4px 0 10px; font-size: 13px; }
+.today-card { background: var(--wash); border: 1px solid var(--line); border-radius: 8px; padding: 16px; max-width: 36em; }
+.today-card p { margin: 8px 0 0; }
+.today-stale {
+  background: var(--amber-wash); color: var(--amber); border-radius: 6px;
+  padding: 8px 10px; margin: 0 0 10px; font-size: 13px;
+}
+.stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.stat {
+  display: flex; flex-direction: column; gap: 4px; background: #fff;
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+}
+.stat-main { background: var(--green-wash); border-color: var(--green); }
+.stat-label { font-size: 12px; color: var(--muted); }
+.stat-value { font-family: var(--mono); font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.by-source, .lead-list, .line-list { list-style: none; margin: 0; padding: 0; }
+.by-source li {
+  display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 14px;
+}
+.money-table .evidence { min-width: 12em; overflow-wrap: anywhere; }
+.lead { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+.lead-title { font-weight: 650; overflow-wrap: anywhere; }
+.lead-title a { color: var(--ink); }
+.lead-title .rank { margin-right: 2px; }
+.lead-meta { font-size: 13px; margin-top: 3px; overflow-wrap: anywhere; }
+.lead-fit[title] { text-decoration: underline dotted; cursor: help; }
+.lead-due.passed, .lead-error { color: var(--amber); }
+.lead-note { font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }
+.lead-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.line-list li { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.link-btn {
+  font: inherit; font-weight: 650; color: var(--green); background: none; border: none;
+  padding: 0; cursor: pointer; text-align: left; text-decoration: underline;
+}
+.st-applied { background: var(--amber-wash); color: var(--amber); }
+.st-doing { background: #e4ecf7; color: #1d4e89; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
@@ -215,6 +259,11 @@ footer {
   .masthead h1 { font-size: 22px; }
   .lede { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .formula { display: none; }
+  /* Four tabs outgrow a 360px phone: the tab row scrolls on its own, the
+     page never does. */
+  .tabs { padding: 0 12px; overflow-x: auto; }
+  .tab { flex: none; white-space: nowrap; padding: 10px 10px; }
+  main { padding: 14px 16px 48px; }
   /* Narrow phones hide the four 1–10 meter columns (value/effort/conf/fit);
      rank/title/status/score/$/mo/first-$ stay visible and the drawer keeps
      every meter. Desktop renders unchanged. */

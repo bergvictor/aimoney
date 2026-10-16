@@ -1,8 +1,12 @@
-// AIMoney research agent — Cloudflare Worker.
-// Cron (every 6h) + manual POST /run. Scans public sources for AI-money
-// signals, dedupes against the D1 priority list with Workers AI, adds new
-// opportunities and briefs, and logs every run. The agent PROPOSES; the human
-// owns the testing workflow (it never moves status to testing/scaling/killed).
+// AIMoney research worker — Cloudflare Worker.
+// Since 2026-10-16 its cron collects paid-work leads (src/leads.js): each
+// cron expression runs one small group of sources, so every invocation fits
+// the free-plan limits. POST /run?job=leads runs every group by hand (or one,
+// with &source=). The idea pass below (runResearch) scans public sources for
+// AI-money signals, dedupes against the D1 priority list with Workers AI and
+// adds opportunities and briefs; its ideas were noise, so it runs only by
+// hand now: POST /run?job=ideas. The agent PROPOSES; the human owns the
+// testing workflow (it never moves status to testing/scaling/killed).
 
 // Time budget: waitUntil is cancelled 30s after the response (proven live via
 // wrangler tail), and the manual path shares it — so the whole pass must fit.
@@ -159,6 +163,7 @@ async function aiComplete(env, state, { model, fallback, maxTokens, messages, ti
 
 import { clamp10, slugify, effectiveScore, parseJsonLines, repairJson, tokensMatch } from "./lib.js";
 import { WORKER_REV } from "./rev.js";
+import { LEAD_SOURCES, collectLeads, cronSources, recordUnknownCron } from "./leads.js";
 
 // Agent money estimates (F1): the triage verdict may carry est_monthly_low,
 // est_monthly_high, capital_needed, and time_to_first_dollar for "new" rows.
@@ -739,12 +744,19 @@ export async function runResearch(env, trigger) {
 }
 
 export default {
-  async scheduled(_event, env, ctx) {
-    // A pre-run D1 death (the run-open threw before the try block, so no run
-    // row exists) rejects: log the same tail-visible marker instead of
-    // swallowing it, so an overnight outage never reads as a quiet night.
-    // The cron response contract is unchanged (there is none — waitUntil).
-    ctx.waitUntil(runResearch(env, "cron").catch((e) => {
+  async scheduled(event, env, ctx) {
+    // Each cron expression runs its own group of lead sources (CRON_GROUPS
+    // in leads.js); an expression with no group runs nothing and says so.
+    // A pre-run D1 death (the run-open throws, so no run row exists) rejects:
+    // log the same tail-visible marker instead of swallowing it, so an
+    // overnight outage never reads as a quiet night.
+    const sources = cronSources(event && event.cron);
+    if (!sources) {
+      console.error("cron-unknown", String(event && event.cron));
+      ctx.waitUntil(recordUnknownCron(env, event && event.cron).catch(() => null));
+      return;
+    }
+    ctx.waitUntil(collectLeads(env, "cron", sources).catch((e) => {
       console.error("cron-failed", e && e.message || e);
     }));
   },
@@ -808,13 +820,26 @@ export default {
       const want = (env.ADMIN_TOKEN || "").trim();
       const got = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
       if (!tokensMatch(got, want)) return json({ error: "unauthorized" }, 401);
-      // Accepted, not awaited: a research pass outlives the fetch-handler
-      // wall clock, so it runs in waitUntil exactly like the cron path.
-      // Watch progress at GET / and in the dashboard research log.
-      ctx.waitUntil(runResearch(env, "manual").catch((e) => {
+      // Accepted, not awaited: a pass outlives the fetch-handler wall clock,
+      // so it runs in waitUntil exactly like the cron path. Watch progress at
+      // GET / and in the dashboard run log.
+      const job = url.searchParams.get("job") || "leads";
+      if (job === "ideas") {
+        ctx.waitUntil(runResearch(env, "manual").catch((e) => {
+          console.error("cron-failed", e && e.message || e);
+        }));
+        return json({ status: "accepted", job, briefs_skipped: true, reason: "manual skips brief pass" }, 202);
+      }
+      if (job !== "leads") return json({ error: "unknown job", jobs: ["leads", "ideas"] }, 400);
+      // One manual pass runs every group, or only ?source=<name>.
+      const names = Object.keys(LEAD_SOURCES);
+      const source = url.searchParams.get("source");
+      if (source && !names.includes(source)) return json({ error: "unknown source", sources: names }, 400);
+      const sources = source ? [source] : names;
+      ctx.waitUntil(collectLeads(env, "manual", sources).catch((e) => {
         console.error("cron-failed", e && e.message || e);
       }));
-      return json({ status: "accepted", briefs_skipped: true, reason: "manual skips brief pass" }, 202);
+      return json({ status: "accepted", job, sources }, 202);
     }
     return json({ error: "not found" }, 404);
   },

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "project": "aimoney",
-  "description": "AIMoney Lab — ranked AI money-making opportunities, research briefs, experiments, autonomous research agent.",
+  "description": "AIMoney Lab — private money cockpit (money received, ranked paid-work leads from the worker's lead collector) plus the opportunity list, research briefs and experiments.",
   "source": { "remote": "origin", "repo": "bergvictor/aimoney", "branch": "master" },
   "build": {
     "type": "cloudflare-pages-git-connected",
@@ -18,13 +18,14 @@
     "pages_config": "wrangler.toml",
     "worker_name": "aimoney-research",
     "worker_config": "worker/wrangler.toml",
-    "worker_cron": "",
-    "worker_cron_note": "research agent paused 2026-10-16 (owner decision); was 0 */6 * * *, see worker/wrangler.toml",
+    "worker_cron": "13 */6 * * *; 33 */6 * * *; 53 5,17 * * *",
+    "worker_cron_note": "lead collector (agent leads-v1) since 2026-10-16, one source group per expression (UTC): alignerr, userinterviews, github and finn at :13 every 6h; mercor at :33 every 6h; kons at 05:53 and 17:53. The research pass 0 */6 * * * was paused 2026-10-16 and runs only by POST /run?job=ideas. See worker/wrangler.toml and CRON_GROUPS in worker/src/leads.js",
     "d1_database": "aimoney",
     "d1_binding": "DB",
     "ai_binding": "AI (Workers AI, worker only)",
     "env_vars": {
       "ADMIN_TOKEN": "secret — Pages env var + worker secret; one value drives dashboard writes and manual research runs",
+      "GITHUB_TOKEN": "optional worker secret — lifts the lead collector's GitHub bounty search past the shared unauthenticated limit; never required (adding it is a fourth binding for the deploy/worker-delivery pins)",
       "RESEARCH_WORKER_URL": "plain — Pages env var pointing at the worker origin (manual trigger button)",
       "ALLOW_SCHEMA_MIGRATION": "plain — Pages env var; when 1, /api/health self-adds missing money columns (once per isolate; default off)"
     },
