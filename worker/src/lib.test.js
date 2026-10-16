@@ -2,7 +2,7 @@
 // Run: npm test  (node --test, no framework)
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { clamp10, slugify, scoreOf, parseJsonLines, repairJson, effectiveScore, isUnreviewed, appendKeepNewest, UNREVIEWED_SCORE_CAP, tokensMatch } from "./lib.js";
+import { clamp10, slugify, scoreOf, parseJsonLines, repairJson, effectiveScore, isUnreviewed, appendKeepNewest, UNREVIEWED_SCORE_CAP, tokensMatch, parseAmount, parsePay, leadHourly, leadScore, normalizeLead, normalizeMoney, moneyTotals } from "./lib.js";
 
 describe("scoreOf", () => {
   it("matches the documented formula", () => {
@@ -114,5 +114,125 @@ describe("tokensMatch (F8 shared constant-time compare)", () => {
     assert.equal(tokensMatch("", ""), false);
     assert.equal(tokensMatch(null, "secret"), false);
     assert.equal(tokensMatch("secret", null), false);
+  });
+});
+
+// ---- Money cockpit (2026-10-16) ----
+describe("parseAmount", () => {
+  it("reads thousands separators and decimal commas", () => {
+    assert.equal(parseAmount("1,200"), 1200);
+    assert.equal(parseAmount("1 200"), 1200);
+    assert.equal(parseAmount("9.500"), 9500);
+    assert.equal(parseAmount("9.50"), 9.5);
+    assert.equal(parseAmount("9,50"), 9.5);
+    assert.equal(parseAmount("1,200.50"), 1200.5);
+    assert.equal(parseAmount("2 000 000"), 2000000);
+    assert.equal(parseAmount("5", "k"), 5000);
+    assert.equal(parseAmount("junk"), 0);
+  });
+});
+
+describe("parsePay", () => {
+  const cases = [
+    ["$40-60/hr", { pay_usd: 0, hourly_usd: 50, hours: 0 }],
+    ["$40 - $60 / hour", { pay_usd: 0, hourly_usd: 50, hours: 0 }],
+    ["$90–$110 per hour", { pay_usd: 0, hourly_usd: 100, hours: 0 }],
+    ["USD 1,200", { pay_usd: 1200, hourly_usd: 0, hours: 0 }],
+    ["$5k bounty", { pay_usd: 5000, hourly_usd: 0, hours: 0 }],
+    ["💎 $500 bounty", { pay_usd: 500, hourly_usd: 0, hours: 0 }],
+    ["$150 for 60 minutes", { pay_usd: 150, hourly_usd: 150, hours: 1 }],
+    ["Earn $12.00 • 15 mins", { pay_usd: 12, hourly_usd: 48, hours: 0.25 }],
+    ["£9.00/hr", { pay_usd: 0, hourly_usd: 12, hours: 0 }],
+    ["kr 950 per time", { pay_usd: 0, hourly_usd: 90, hours: 0 }],
+    ["NOK 1 100,- pr. time", { pay_usd: 0, hourly_usd: 105, hours: 0 }],
+    ["€30 per hour, 20 hours", { pay_usd: 0, hourly_usd: 35, hours: 20 }],
+    ["pay unknown", { pay_usd: 0, hourly_usd: 0, hours: 0 }],
+  ];
+  for (const [text, want] of cases) {
+    it(`reads ${JSON.stringify(text)}`, () => assert.deepEqual(parsePay(text), want));
+  }
+});
+
+describe("leadHourly and leadScore", () => {
+  it("ranks a stated hourly rate by fit", () => {
+    assert.equal(leadScore({ kind: "labeling", hourly_usd: 50, fit: 8 }), 40);
+  });
+  it("spreads a fixed pay over stated hours, else the kind's default hours", () => {
+    assert.deepEqual(leadHourly({ kind: "study", pay_usd: 150, hours: 1 }), { usd: 150, known: true });
+    assert.deepEqual(leadHourly({ kind: "bounty", pay_usd: 500 }), { usd: 62.5, known: true });
+  });
+  it("never lets a guess outrank a real number at the same fit", () => {
+    const guess = leadScore({ kind: "labeling", fit: 7 });
+    const real = leadScore({ kind: "labeling", hourly_usd: 30, fit: 7 });
+    assert.ok(real > guess, `${real} should beat ${guess}`);
+  });
+  it("does not treat a consulting contract's total value as hourly pay", () => {
+    assert.deepEqual(leadHourly({ kind: "consulting", pay_usd: 190000 }), { usd: 80, known: false });
+    assert.deepEqual(leadHourly({ kind: "consulting", pay_usd: 9000, hours: 100 }), { usd: 90, known: true });
+  });
+});
+
+describe("normalizeLead", () => {
+  it("cleans text, lowercases the source and parses pay_text", () => {
+    const l = normalizeLead({ source: "GitHub-Bounty", kind: "bounty", title: "  Fix   the parser ", url: "https://github.com/a/b/issues/1", pay_text: "$500", fit: 12 });
+    assert.equal(l.source, "github-bounty");
+    assert.equal(l.title, "Fix the parser");
+    assert.equal(l.external_id, "https://github.com/a/b/issues/1");
+    assert.equal(l.pay_usd, 500);
+    assert.equal(l.fit, 10);
+  });
+  it("rejects rows without source or title and non-web links", () => {
+    assert.equal(normalizeLead({ title: "x" }), null);
+    assert.equal(normalizeLead({ source: "x" }), null);
+    assert.equal(normalizeLead({ source: "x", title: "y", url: "javascript:alert(1)" }), null);
+  });
+  it("defaults unknown kinds to gig and keeps only ISO deadlines", () => {
+    const l = normalizeLead({ source: "manual", title: "t", kind: "lottery", deadline: "next week" });
+    assert.equal(l.kind, "gig");
+    assert.equal(l.deadline, "");
+    assert.equal(normalizeLead({ source: "m", title: "t", deadline: "2026-11-01T10:00:00Z" }).deadline, "2026-11-01");
+  });
+});
+
+describe("normalizeMoney", () => {
+  it("accepts a receipt-backed amount and builds a stable dedupe key", () => {
+    const { value } = normalizeMoney({ source: "Mercor", amount_cents: 149186, occurred_at: "2026-08-19", evidence: "Mercor payout mail 19 Aug" });
+    assert.equal(value.source, "mercor");
+    assert.equal(value.occurred_at, "2026-08-19T00:00:00Z");
+    assert.equal(value.external_id, "2026-08-19T00:00:00Z|149186|USD|Mercor payout mail 19 Aug");
+  });
+  it("refuses money without evidence, without a date, or with a bad amount", () => {
+    assert.match(normalizeMoney({ source: "x", amount_cents: 5, occurred_at: "2026-10-01" }).error, /evidence/);
+    assert.match(normalizeMoney({ source: "x", amount_cents: 5, evidence: "e" }).error, /occurred_at/);
+    assert.match(normalizeMoney({ source: "x", amount_cents: 1.5, occurred_at: "2026-10-01", evidence: "e" }).error, /whole number/);
+    assert.match(normalizeMoney({ source: "x", amount_cents: 0, occurred_at: "2026-10-01", evidence: "e" }).error, /non-zero/);
+    assert.match(normalizeMoney({ source: "x", amount_cents: 60000000, occurred_at: "2026-10-01", evidence: "e" }).error, /too large/);
+  });
+  it("stores refunds and fees negative and uppercases the currency", () => {
+    const { value } = normalizeMoney({ source: "ls", kind: "refund", amount_cents: 7900, currency: "nok", occurred_at: "2026-10-02T10:00:00Z", evidence: "LS refund #1" });
+    assert.equal(value.amount_cents, -7900);
+    assert.equal(value.currency, "NOK");
+  });
+});
+
+describe("moneyTotals", () => {
+  const events = [
+    { source: "apify", kind: "income", amount_cents: 120, currency: "USD", occurred_at: "2026-10-05T00:00:00Z" },
+    { source: "ls", kind: "refund", amount_cents: -50, currency: "USD", occurred_at: "2026-10-06T00:00:00Z" },
+    { source: "apify", kind: "transfer", amount_cents: 999, currency: "USD", occurred_at: "2026-10-07T00:00:00Z" },
+    { source: "mercor", kind: "income", amount_cents: 149186, currency: "USD", occurred_at: "2026-08-19T00:00:00Z" },
+    { source: "x", kind: "income", amount_cents: 9000, currency: "NOK", occurred_at: "2026-09-30T23:00:00Z" },
+  ];
+  const t = moneyTotals(events, new Date("2026-10-16T02:00:00Z"));
+  it("sums per currency by month and never converts", () => {
+    assert.deepEqual(t.this_month, { USD: 70 });
+    assert.deepEqual(t.last_month, { NOK: 9000 });
+    assert.deepEqual(t.all_time, { USD: 149256, NOK: 9000 });
+  });
+  it("leaves transfers out so earned money is not counted twice", () => {
+    assert.deepEqual(t.by_source_this_month.apify, { USD: 120 });
+  });
+  it("rolls the previous month across a year boundary", () => {
+    assert.equal(moneyTotals([], new Date("2027-01-03T00:00:00Z")).previous_month, "2026-12");
   });
 });

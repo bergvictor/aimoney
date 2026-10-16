@@ -7,7 +7,7 @@ const json = (data, status = 200) =>
     headers: { "content-type": "application/json; charset=utf-8" },
   });
 
-import { clamp10, effectiveScore, tokensMatch } from "../../worker/src/lib.js";
+import { clamp10, effectiveScore, tokensMatch, LEAD_KINDS, LEAD_STATUSES, LEAD_UPSERT_SQL, leadUpsertArgs, leadScore, normalizeLead, normalizeMoney, moneyTotals } from "../../worker/src/lib.js";
 
 // release.json is deploy-static: its revision is fetched once per isolate and
 // reused by every later /api/health call (a failed fetch retries next call).
@@ -641,6 +641,137 @@ async function listRuns(env, url) {
   return json({ runs: rows.results || [] });
 }
 
+// ---- Money cockpit (2026-10-16) ----
+// Leads, money and the Today summary are private: reads need the admin token
+// too, because they show what Victor earns and where he applies. The ledger
+// only takes amounts with evidence; leads are ranked by expected USD per
+// hour times fit (leadScore in worker/src/lib.js).
+const LEAD_STATUS_SET = new Set(LEAD_STATUSES);
+const MAX_BATCH = 200;
+const RESEARCH_WORKER_DEFAULT = "https://aimoney-research.levitinvlad.workers.dev";
+const byScore = (a, b) => (b.score - a.score) || String(b.seen_at).localeCompare(String(a.seen_at));
+
+function deniedPrivate(request, env) {
+  const a = authed(request, env);
+  if (a.ok) return null;
+  return json({ error: a.reason.startsWith("writes") ? "admin token not configured on the server" : "admin token required" }, a.reason.startsWith("writes") ? 503 : 401);
+}
+
+async function listLeads(env, url) {
+  const status = url.searchParams.get("status") || "";
+  const kind = url.searchParams.get("kind") || "";
+  const limit = Math.min(MAX_BATCH, Math.max(1, Number(url.searchParams.get("limit")) || 100));
+  const where = [];
+  const args = [];
+  if (status && LEAD_STATUS_SET.has(status)) { where.push("status = ?"); args.push(status); }
+  if (kind && LEAD_KINDS.includes(kind)) { where.push("kind = ?"); args.push(kind); }
+  const rows = await env.DB.prepare(
+    `SELECT * FROM leads ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY seen_at DESC, id DESC LIMIT 1000`
+  ).bind(...args).all();
+  const leads = (rows.results || []).map((l) => ({ ...l, score: leadScore(l) })).sort(byScore).slice(0, limit);
+  return json({ leads });
+}
+
+async function postLeads(request, env) {
+  const b = await request.json().catch(() => ({}));
+  const items = Array.isArray(b && b.leads) ? b.leads : (b && b.title ? [b] : []);
+  if (!items.length) return json({ error: "send { leads: [...] } with at least one lead" }, 400);
+  if (items.length > MAX_BATCH) return json({ error: `at most ${MAX_BATCH} leads per call` }, 400);
+  const good = [];
+  const rejected = [];
+  items.forEach((x, i) => { const l = normalizeLead(x); if (l) good.push(l); else rejected.push(i); });
+  if (good.length) await env.DB.batch(good.map((l) => env.DB.prepare(LEAD_UPSERT_SQL).bind(...leadUpsertArgs(l))));
+  return json({ upserted: good.length, rejected });
+}
+
+async function patchLead(request, env, id) {
+  const cur = await env.DB.prepare("SELECT * FROM leads WHERE id = ?").bind(id).first();
+  if (!cur) return json({ error: "not found" }, 404);
+  const b = await request.json().catch(() => ({}));
+  if (b.status !== undefined && !LEAD_STATUS_SET.has(b.status)) {
+    return json({ error: "invalid status: " + String(b.status).slice(0, 40), field: "status" }, 400);
+  }
+  const status = b.status !== undefined ? b.status : cur.status;
+  const notes = b.notes !== undefined ? String(b.notes).slice(-4000) : cur.notes;
+  const fit = b.fit !== undefined ? clamp10(b.fit, cur.fit) : cur.fit;
+  await env.DB.prepare(
+    "UPDATE leads SET status = ?, notes = ?, fit = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?"
+  ).bind(status, notes, fit, id).run();
+  return json({ id: Number(id), status });
+}
+
+async function listMoney(env, url) {
+  const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 100));
+  const rows = await env.DB.prepare("SELECT * FROM money_events ORDER BY occurred_at DESC, id DESC").all();
+  const events = rows.results || [];
+  return json({ events: events.slice(0, limit), totals: moneyTotals(events) });
+}
+
+async function postMoney(request, env) {
+  const b = await request.json().catch(() => ({}));
+  const items = Array.isArray(b && b.events) ? b.events : (b && b.amount_cents !== undefined ? [b] : []);
+  if (!items.length) return json({ error: "send { events: [...] } with at least one money event" }, 400);
+  if (items.length > MAX_BATCH) return json({ error: `at most ${MAX_BATCH} events per call` }, 400);
+  const good = [];
+  const rejected = [];
+  items.forEach((x, index) => {
+    const r = normalizeMoney(x);
+    if (r.value) good.push(r.value); else rejected.push({ index, error: r.error });
+  });
+  let inserted = 0;
+  if (good.length) {
+    const results = await env.DB.batch(good.map((e) => env.DB.prepare(
+      `INSERT OR IGNORE INTO money_events (occurred_at, source, line, kind, amount_cents, currency, evidence, external_id)
+       VALUES (?,?,?,?,?,?,?,?)`
+    ).bind(e.occurred_at, e.source, e.line, e.kind, e.amount_cents, e.currency, e.evidence, e.external_id)));
+    for (const r of results || []) inserted += Number((r && r.meta && r.meta.changes) || 0);
+  }
+  return json({ inserted, duplicates: good.length - inserted, rejected }, rejected.length && !good.length ? 400 : 200);
+}
+
+async function todaySummary(env) {
+  const [money, leads, lines, collector] = await env.DB.batch([
+    env.DB.prepare("SELECT * FROM money_events ORDER BY occurred_at DESC, id DESC"),
+    env.DB.prepare("SELECT * FROM leads WHERE status IN ('new','applied','doing') ORDER BY seen_at DESC LIMIT 1000"),
+    env.DB.prepare(
+      `SELECT o.id, o.slug, o.title, o.status,
+         (SELECT substr(b.first_steps, 1, 300) FROM briefs b WHERE b.opportunity_id = o.id ORDER BY b.version DESC LIMIT 1) AS next_step
+       FROM opportunities o WHERE o.status IN ('testing','scaling') ORDER BY o.updated_at DESC LIMIT 20`),
+    env.DB.prepare("SELECT started_at, finished_at, status, added, error FROM agent_runs WHERE agent = 'leads-v1' ORDER BY id DESC LIMIT 1"),
+  ]);
+  const events = (money && money.results) || [];
+  const open = ((leads && leads.results) || []).map((l) => ({ ...l, score: leadScore(l) }));
+  const lead_counts = {};
+  for (const l of open) lead_counts[l.status] = (lead_counts[l.status] || 0) + 1;
+  return json({
+    money: moneyTotals(events),
+    recent_money: events.slice(0, 8),
+    leads: open.filter((l) => l.status === "new").sort(byScore).slice(0, 15),
+    in_progress: open.filter((l) => l.status !== "new").sort(byScore),
+    lead_counts,
+    lines: (lines && lines.results) || [],
+    collector: ((collector && collector.results) || [])[0] || null,
+    time: new Date().toISOString(),
+  });
+}
+
+// Same-origin trigger for the worker (the dashboard used to call the worker
+// directly, which the browser blocks: the worker answers no CORS preflight).
+// The server adds the token, so it never leaves this origin.
+async function runWorkerJob(env, url) {
+  const base = String(env.RESEARCH_WORKER_URL || RESEARCH_WORKER_DEFAULT).replace(/\/+$/, "");
+  const job = url.searchParams.get("job") === "ideas" ? "ideas" : "leads";
+  try {
+    const r = await fetch(`${base}/run?job=${job}`, {
+      method: "POST", headers: { authorization: `Bearer ${String(env.ADMIN_TOKEN || "").trim()}` },
+    });
+    const body = await r.json().catch(() => ({}));
+    return json({ ...body, job, worker_status: r.status }, r.ok ? 202 : 502);
+  } catch {
+    return json({ error: "research worker unreachable", job }, 502);
+  }
+}
+
 export async function onRequest(context) {
   const { request, env } = context;
   const url = new URL(request.url);
@@ -879,6 +1010,18 @@ export async function onRequest(context) {
     if (parts[0] === "experiments" && parts.length === 2 && (method === "PATCH" || method === "PUT"))
       return await updateExperiment(request, env, parts[1]);
     if (parts[0] === "runs" && method === "GET") return listRuns(env, url);
+    // Money cockpit routes: every one is private (token on reads too).
+    if (["leads", "money", "today", "run"].includes(parts[0])) {
+      const deny = deniedPrivate(request, env);
+      if (deny) return deny;
+      if (parts[0] === "leads" && parts.length === 1 && method === "GET") return await listLeads(env, url);
+      if (parts[0] === "leads" && parts.length === 1 && method === "POST") return await postLeads(request, env);
+      if (parts[0] === "leads" && parts.length === 2 && (method === "PATCH" || method === "PUT")) return await patchLead(request, env, parts[1]);
+      if (parts[0] === "money" && parts.length === 1 && method === "GET") return await listMoney(env, url);
+      if (parts[0] === "money" && parts.length === 1 && method === "POST") return await postMoney(request, env);
+      if (parts[0] === "today" && parts.length === 1 && method === "GET") return await todaySummary(env);
+      if (parts[0] === "run" && parts.length === 1 && method === "POST") return await runWorkerJob(env, url);
+    }
     return json({ error: "not found" }, 404);
   } catch (e) {
     const col = missingColumnOf(e); if (col) return json({ error: "missing column: " + col, column: col }, 503);
