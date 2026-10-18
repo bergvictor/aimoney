@@ -1,5 +1,5 @@
 // AIMoney lead collector (worker, 2026-10-16). Fetches public listings of
-// paid work Victor can pick up: expert and AI-training roles (Mercor,
+// paid work for Victor to review: expert and AI-training roles (Mercor,
 // Alignerr), paid studies (User Interviews), cash bounties (GitHub/Algora)
 // and Norwegian consulting (Kons, Finn). A plain keyword fit (no AI call)
 // keeps leads with fit >= 6, and the best 30 per source go to D1 through the
@@ -81,7 +81,7 @@ const SKILLS = [
   [words("machine learning|deep learning|ml|nlp"), 1, "machine learning"], // next to his LLM work, not his core
 ];
 // Specialist software work outside his stack.
-const SPECIALTY = words("cybersecurity|cyber security|offensive security|security research\\w*|penetration test\\w*|pentest\\w*|vulnerabilit\\w*|malware|reverse engineer\\w*|soc|firmware|hardware|embedded|fpga|asic|semiconductors?|android|ios|game dev\\w*|unity|unreal|autocad|solidworks");
+const SPECIALTY = words("sikkerhetsarkitekt\\w*|sikkerhetsrådgiv\\w*|cybersecurity|cyber security|offensive security|security research\\w*|penetration test\\w*|pentest\\w*|vulnerabilit\\w*|malware|reverse engineer\\w*|soc|firmware|hardware|embedded|fpga|asic|semiconductors?|android|ios|game dev\\w*|unity|unreal|autocad|solidworks");
 // Credential roles cap the fit, whatever else they mention.
 const CREDENTIALS = [
   [words("md|m\\.d\\.|physicians?|doctors?|nurses?|nursing|medical|medicine|clinical|clinicians?|pharmacists?|pharmacy|dentists?|dental|radiolog\\w*|oncolog\\w*|urolog\\w*|cardiolog\\w*|pediatric\\w*|paediatric\\w*|psychiatr\\w*|surgeons?|surgery|veterinar\\w*|lege|sykepleiere?"), 2, "needs a medical credential"],
@@ -92,6 +92,10 @@ const CREDENTIALS = [
 const FIELD = words("electrical|elektro\\w*|elkraft|mechanical|mekanisk\\w*|mekatronikk|hvac|cnc|welding|sveis\\w*|offshore|subsea|pipeline engineers?|plumb\\w*|warehouse|lager\\w*|logistikk|logistics|forklift|montør\\w*|energimontør\\w*|maskinarbeider\\w*|salg\\w*|selgere?|sales|instrument\\w*|inspection|inspeksjon\\w*|telecom engineers?");
 const CLEARANCE = words("sikkerhetsklarer\\w*|klarer(?:ing|es) til|security clearance|nato secret|hemmelig|clearance");
 const SENIOR = words("senior|principal|lead|leder|sjef|head of|director|direktør|manager|prosjektleder|delprosjektleder|arkitekt|architect");
+const MANAGEMENT = words("(?:avdelings)?direktør|directors?|head of|chief|ceo|cto|cfo|avdelingsledere?|department managers?");
+const HARDWARE_REQUIREMENT = words("macbook|macos|apple silicon|vmware fusion");
+const TALENT_POOL = words("talent network|talent pool|future opportunities|expression of interest");
+const FOREIGN_TARGET = /(?:^|[.!?]\s+)(Austin|Singapore|São Paulo|Amsterdam|Berlin|Sydney|Toronto|Bangalore|London|New York|Boston)(?:[’']s|[- ]based)|engineers in (New York|Austin|London|Singapore) wanted/i;
 const STUDY_AUDIENCE = words("moms?|mothers?|parents? of|your (?:teen|teens|child|children|kids?)|teens?|teenagers?|teachers?|educators?|nurses?|physicians?|doctors?|clinicians?|pharmacists?|(?<!/)hr|human resources|audit\\w*|accountants?|fraud investigators?|investigators?|construction|home improvement|contractors?|repair shops?|automotive repair|mechanics?|higher ed|campus|administrators?|voters?|contact center|patients?|caregivers?|pregnant|veterans?|retirees?|farmers?|truck drivers?|legal|lawyers?|attorneys?|decision[- ]makers?|sustainability|workforce");
 const STUDY_TECH = words("developers?|engineers?|software|it professionals?|data|analytics|ai tools?|chatgpt|llms?|automation|saas|programmers?");
 const OTHER_STACK = words("rust|cargo|golang|c\\+\\+|cpp|haskell|scala|solidity|zig|elixir|erlang|ocaml|kotlin|swift|objective-c|dart|flutter|c#|\\.net|java|php|ruby|perl|lua|julia|fortran|cobol|verilog|vhdl");
@@ -152,6 +156,9 @@ export function leadFit(facts) {
   if (kind === "labeling" || kind === "consulting" || kind === "gig") {
     for (const [re, max, why] of CREDENTIALS) if (max < cap && re.test(role)) { cap = max; capWhy = why; }
   }
+  if (kind === "consulting" && MANAGEMENT.test(role)) { cap = 3; capWhy = "requires a management background"; }
+  if (kind === "labeling" && HARDWARE_REQUIREMENT.test(role)) { cap = 4; capWhy = "requires Mac hardware or macOS experience"; }
+  if (kind === "labeling" && TALENT_POOL.test(role)) { cap = 5; capWhy = "talent pool, no current paid assignment confirmed"; }
   if (kind === "study") {
     const aud = STUDY_AUDIENCE.exec(text);
     if (aud) { cap = 3; capWhy = `aimed at ${aud[0] === "hr" ? "HR" : aud[0]}`; }
@@ -185,7 +192,7 @@ export function leadFit(facts) {
   if (natural > cap) return stop(cap, capWhy);
   const parts = [...pos.slice(0, 2), ...neg.slice(0, 2)];
   if (kind === "study") {
-    return { fit: natural, fit_note: sentence([f.onsite ? `in person in ${place}` : "online study", ...parts, "no country limit stated"]) };
+    return { fit: Math.min(5, natural), fit_note: sentence(["online study", ...parts, "Norway and participant eligibility unverified"]) };
   }
   const tail = kind === "bounty" ? "" : f.remote ? "remote" : place ? `on site in ${place}` : "";
   return { fit: natural, fit_note: sentence([...(parts.length ? parts : ["no skill match"]), tail]) };
@@ -197,6 +204,15 @@ export function leadFit(facts) {
 // descriptions. The fit reads only title and domain: the titles name every
 // language role, and running the rules over descriptions cost most of the
 // 10 ms CPU budget while adding noise ("train and evaluate AI agents").
+const MONTHS = "january february march april may june july august september october november december".split(" ");
+function applicationDeadline(description) {
+  const text = String(description || "").replace(/[*_]/g, "");
+  const m = /applications?\s+(?:close|deadline)(?:\s+(?:on|is))?\s*[:–-]?\s*(?:[a-z]+,\s*)?(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,2}),?\s+(\d{4})/i.exec(text);
+  if (!m) return "";
+  const day = `${m[3]}-${String(MONTHS.indexOf(m[1].toLowerCase()) + 1).padStart(2, "0")}-${m[2].padStart(2, "0")}`;
+  return Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day ? day : "";
+}
+
 export function parseMercor(json) {
   const out = [];
   for (const l of listOf(json && json.listings)) {
@@ -206,7 +222,7 @@ export function parseMercor(json) {
     if ((l.status && l.status !== "active") || l.isPrivate || l.disableApplications || l.deletedAt) continue;
     const eligible = [l.eligibleLocation, l.eligibleResidenceLocation].filter((x) => listOf(x).length);
     const remote = l.workArrangement === "remote";
-    const fit = leadFit({
+    let fit = leadFit({
       kind: "labeling",
       text: `${l.title} | ${l.listingDomain || ""}`,
       place: l.location || "",
@@ -215,14 +231,26 @@ export function parseMercor(json) {
       onlyIn: eligible.find((x) => !x.includes("NOR")) || null,
       notNorway: [l.ineligibleLocation, l.ineligibleResidenceLocation].some((x) => listOf(x).includes("NOR")),
     });
+    if (fit.fit >= MIN_FIT) {
+      const description = String(l.description || "").replace(/[*_]/g, "");
+      if (/standing listing|not a specific job opening|this listing does not accept or reject candidates/i.test(description))
+        fit = { fit: 5, fit_note: "Standing talent pool, no current paid assignment confirmed." };
+      else if (/full[- ]time engagement|must be able to commit to full[- ]time/i.test(description))
+        fit = { fit: 5, fit_note: "Requires full-time engagement, not flexible side work." };
+      else if (/complex (?:physical products|real-world hardware)|hardware and electromechanical|database-engine internals|database-systems PhD/i.test(description))
+        fit = { fit: 3, fit_note: "Requires specialist hardware or database-engine experience." };
+      const restricted = RESTRICTED.exec(description.toLowerCase());
+      if (restricted) fit = { fit: 1, fit_note: sentence([`restricted to ${countryName(restricted[1] || restricted[2] || restricted[3])}`]) };
+    }
     out.push({ source: "mercor", kind: "labeling", external_id: id, title: l.title,
-      url: `https://work.mercor.com/jobs/${id}`, ...mercorPay(l.rateMin, l.rateMax, l.payRateFrequency), ...fit });
+      url: `https://work.mercor.com/jobs/${id}`, deadline: applicationDeadline(l.description), ...mercorPay(l.rateMin, l.rateMax, l.payRateFrequency), ...fit });
   }
   return out;
 }
 
 const dollars = (n) => (n >= 10000 && n % 1000 === 0 ? `${n / 1000}k` : String(Math.round(n * 100) / 100));
-// Ranking needs USD per hour: a yearly salary becomes hourly over 2,000 hours.
+// Preserve advertised pay units. Annual-to-hourly conversion is an estimate
+// owned by ranking, never an advertised hourly rate.
 function mercorPay(rateMin, rateMax, freq) {
   const lo = Math.max(0, Number(rateMin) || 0);
   const hi = Math.max(lo, Number(rateMax) || 0);
@@ -230,31 +258,51 @@ function mercorPay(rateMin, rateMax, freq) {
   const range = hi > lo ? `$${dollars(lo)}-${dollars(hi)}` : `$${dollars(lo)}`;
   const mid = (lo + hi) / 2;
   if (freq === "hourly") return { pay_text: `${range}/hr`, hourly_usd: Math.round(mid) };
-  if (freq === "yearly") return { pay_text: `${range} per year`, hourly_usd: Math.round(mid / 2000) };
+  if (freq === "yearly") return { pay_text: `${range} per year` };
   if (freq === "per-task") return { pay_text: `${range} per task` };
   if (freq === "one-time") return { pay_text: `${range} one-time` };
   return { pay_text: range };
 }
 
-// Alignerr lists one role once per country (same title and pay, new id), so
-// the role keys on its title and the first listing's link stands for it.
+// Alignerr repeats roles by country. Key on title and prefer a generic or
+// Norway-compatible variant rather than the first foreign landing page.
 export function parseAlignerr(json) {
-  const out = [];
-  const seen = new Set();
+  const best = new Map();
   for (const x of listOf(json && json.jobs)) {
     if (!x || !x.title) continue;
     const id = String(x.id || "");
     const key = slugify(x.title);
-    if (!key || seen.has(key) || !/^[\w-]{6,80}$/.test(id)) continue;
-    seen.add(key);
+    if (!key || !/^[\w-]{6,80}$/.test(id)) continue;
     const place = oneLine(x.location, 80);
     const category = x.originalCategory || x.category || "";
-    const fit = leadFit({ kind: "labeling", text: `${x.title} | ${category} | ${x.description || ""}`,
-      role: `${x.title} | ${category}`, place, remote: /remote/i.test(place) });
-    out.push({ source: "alignerr", kind: "labeling", external_id: key, title: x.title,
-      url: `https://www.alignerr.com/jobs/${id}`, pay_text: oneLine(x.pay, 120), ...fit });
+    const targeted = FOREIGN_TARGET.exec(String(x.description || ""));
+    const fit = targeted ? { fit: 1, fit_note: sentence([`targets applicants in ${targeted[1] || targeted[2]}`]) } :
+      leadFit({ kind: "labeling", text: `${x.title} | ${category} | ${x.description || ""}`,
+        role: `${x.title} | ${category}`, place, remote: /remote/i.test(place) });
+    const lead = { source: "alignerr", kind: "labeling", external_id: key, title: x.title,
+      url: `https://www.alignerr.com/jobs/${id}`, pay_text: oneLine(x.pay, 120), ...fit };
+    // Country landing pages share titles. Prefer a non-restricted variant.
+    if (!best.has(key) || fit.fit > best.get(key).fit) best.set(key, lead);
   }
-  return out;
+  return [...best.values()];
+}
+
+// Search cards say Remote even when the actual posting targets another
+// country. Its public Next data carries the authoritative location fields.
+export function parseAlignerrDetail(html, candidate) {
+  const match = /<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/.exec(String(html || ""));
+  let job;
+  try { job = JSON.parse(match && match[1]).props.pageProps.job; } catch { return null; }
+  if (!job || !job.id || !job.name || !candidate || !candidate.url.endsWith(String(job.id))) return null;
+  const place = oneLine(job.location, 100);
+  const code = String(job.countryCode || "").toUpperCase();
+  const countryOK = !code || ["NO", "NOR"].includes(code);
+  const placeOK = /\b(?:norway|norge|worldwide|global|anywhere|international|europe|eea|emea|remote)\b/i.test(place);
+  let fit;
+  if (job.isActive === false) fit = { fit: 1, fit_note: "Posting is no longer active." };
+  else if (!countryOK || !placeOK) fit = { fit: 4, fit_note: sentence([`posting location ${place || code || "unspecified"}, Norway eligibility unverified`]) };
+  else fit = leadFit({ kind: "labeling", text: `${job.name} | ${job.shortDescription || ""} | ${job.longDescription || ""}`, role: job.name, place, remote: true });
+  return { ...candidate, title: job.name, ...fit };
 }
 
 // "10 minutes", "2 hours", "9 days" -> hours. A multi-day study counts one
@@ -266,9 +314,8 @@ function durationHours(s) {
   return /^m/i.test(m[2]) ? n / 60 : n;
 }
 
-// User Interviews: paid studies, mostly US-run. In-person and local studies
-// and those naming another country fail the fit; the rest say no country
-// limit is stated, since the listing never says who may apply.
+// User Interviews listings do not prove Norway or screener eligibility.
+// Unknown eligibility stays below actionable fit even for a relevant title.
 export function parseUserInterviews(json) {
   const out = [];
   for (const d of listOf(json && json.data)) {
@@ -316,11 +363,15 @@ export function parseGithubBounty(issue, comments) {
   if (!issue || !issue.external_id) return null;
   let amount = 0;
   let via = "";
+  let withdrawn = false;
   for (const c of listOf(comments)) {
     if (!c || !c.user || c.user.login !== ALGORA_BOT) continue;
-    const m = BOT_AMOUNT.exec(String(c.body || "").split("\n", 1)[0]);
-    if (m) { amount = parseAmount(m[1], m[2]); via = "Algora bounty"; }
+    const body = String(c.body || "");
+    const m = BOT_AMOUNT.exec(body.split("\n", 1)[0]);
+    if (m) { amount = parseAmount(m[1], m[2]); via = "Algora bounty"; withdrawn = false; }
+    else if (/bounty.{0,40}(?:cancell?ed|removed|withdrawn|rewarded|paid)/i.test(body)) { withdrawn = true; }
   }
+  if (withdrawn) return null;
   if (!(amount > 0)) {
     const own = listOf(comments).filter((c) => c && MAINTAINERS.has(c.author_association)).map((c) => c.body);
     if (MAINTAINERS.has(issue.author_association)) own.unshift(issue.body);
@@ -337,8 +388,9 @@ export function parseGithubBounty(issue, comments) {
     pay_text: `$${Math.round(amount)} bounty` };
   // Hundreds of comments mean a crowd of claimants: not worth his hours.
   if (n >= 100) return { ...lead, fit: 2, fit_note: `${n} comments already, crowded.` };
-  // Algora holds the money; a bare command is only the maintainer's word.
-  const adjust = [via === "Algora bounty" ? [1, via] : [-1, `${via}, not escrowed on Algora`]];
+  // A platform bot verifies an advertised bounty, not payment or a guaranteed
+  // award. A bare command is only the maintainer's stated offer.
+  const adjust = [via === "Algora bounty" ? [1, via] : [-1, `${via}, platform listing unverified`]];
   if (issue.assigned) adjust.push([-2, "already assigned"]);
   if (n >= 30) adjust.push([-2, `${n} comments, crowded`]);
   else if (n >= 10) adjust.push([-1, `${n} comments`]);
@@ -388,7 +440,7 @@ export function parseKonsAssignment(html, id) {
   const title = oneLine(p.title, 200);
   const client = oneLine(p.hiringOrganization && p.hiringOrganization.name, 120);
   const place = oneLine(p.jobLocation && p.jobLocation.address && p.jobLocation.address.addressLocality, 120);
-  const remote = FULL_REMOTE.test(place.toLowerCase());
+  const remote = FULL_REMOTE.test(place.toLowerCase()) && !/hybrid|fysisk|oppmøte|\bdager?\b|\bdays?\b/i.test(place);
   const desc = oneLine(String(p.description || "").replace(/<[^>]+>/g, " "), 4000);
   const fit = leadFit({ kind: "consulting", text: `${title} | ${desc}`, role: title, place, onsite: !remote, remote });
   return { source: "kons", kind: "consulting", external_id: id,
@@ -470,22 +522,7 @@ function makeIo(env, opts) {
       await slot();
       try { return await timedFetch(url, headers, text); } finally { free(); }
     },
-    stored: (source, ids) => storedIds(env, source, ids),
   };
-}
-
-// External ids of this source already in D1, so detail pages are fetched
-// only for new ones. Best-effort: a failed read means "none stored".
-async function storedIds(env, source, ids) {
-  const list = [...new Set(ids)].slice(0, 90); // D1 binds at most 100 values
-  if (!list.length) return new Set();
-  try {
-    const r = await env.DB.prepare(`SELECT external_id FROM leads WHERE source = ? AND external_id IN (${list.map(() => "?").join(",")})`)
-      .bind(source, ...list).all();
-    return new Set(listOf(r && r.results).map((x) => x.external_id));
-  } catch {
-    return new Set();
-  }
 }
 
 async function settle(promises) {
@@ -498,6 +535,11 @@ async function settle(promises) {
   return { ok, failed };
 }
 
+function requireArray(value, key) {
+  if (!value || !Array.isArray(value[key])) throw new SourceError("bad_shape");
+  return value;
+}
+
 // ---- Sources ----
 const MERCOR_URL = "https://aws.api.mercor.com/work/listings-explore-page";
 const ALIGNERR_TERMS = ["norwegian", "russian", "python"];
@@ -508,18 +550,33 @@ const FINN_TERMS = ["utvikler", "python", "power bi", "data"];
 
 async function collectMercor(io) {
   const json = await io.get(MERCOR_URL);
+  requireArray(json, "listings");
   return { seen: listOf(json && json.listings).length, leads: parseMercor(json) };
 }
 
 async function collectAlignerr(io) {
-  const pages = await settle(ALIGNERR_TERMS.map((t) => io.get(`https://www.alignerr.com/api/jobs?limit=60&offset=0&search=${encodeURIComponent(t)}`)));
+  const pages = await settle(ALIGNERR_TERMS.map(async (t) => requireArray(await io.get(`https://www.alignerr.com/api/jobs?limit=60&offset=0&search=${encodeURIComponent(t)}`), "jobs")));
   if (!pages.ok.length) throw new SourceError(pages.failed);
   const jobs = pages.ok.flatMap((j) => listOf(j && j.jobs));
-  return { seen: jobs.length, leads: parseAlignerr({ jobs }), failed: pages.failed };
+  const candidates = parseAlignerr({ jobs });
+  const toCheck = candidates.filter((l) => l.fit >= MIN_FIT).slice(0, MAX_DETAIL_FETCHES);
+  const checked = new Map();
+  let detailsFailed = 0;
+  await Promise.all(toCheck.map(async (candidate) => {
+    try {
+      const lead = parseAlignerrDetail(await io.get(candidate.url, { text: true }), candidate);
+      if (!lead) throw new SourceError("bad_shape");
+      checked.set(candidate.external_id, lead);
+    } catch { detailsFailed++; }
+  }));
+  const leads = candidates.map((l) => l.fit < MIN_FIT ? l : checked.get(l.external_id) ||
+    { ...l, fit: 4, fit_note: "Posting country not verified; eligibility for Norway needs review." });
+  return { seen: jobs.length, leads, failed: pages.failed, detailsFailed };
 }
 
 async function collectUserInterviews(io) {
   const json = await io.get(USER_INTERVIEWS_URL);
+  requireArray(json, "data");
   return { seen: listOf(json && json.data).length, leads: parseUserInterviews(json) };
 }
 
@@ -533,16 +590,16 @@ function githubHeaders(env) {
 
 async function collectGithub(io) {
   const headers = githubHeaders(io.env);
-  const issues = parseGithubSearch(await io.get(GITHUB_SEARCH_URL, { headers }));
-  const known = await io.stored("github-bounty", issues.map((i) => i.external_id));
-  // Comments only for issues not stored yet, newest first, at most three per
+  const search = requireArray(await io.get(GITHUB_SEARCH_URL, { headers }), "items");
+  const issues = parseGithubSearch(search);
+  // Revalidate current terms even for stored issues, at most three per
   // repo so one busy repo cannot take every check of the run.
   const picked = [];
   const perRepo = new Map();
   let checks = 0;
   for (const i of issues) {
     const n = perRepo.get(i.repo) || 0;
-    if (known.has(i.external_id) || n >= 3 || (i.comments > 0 && checks >= MAX_DETAIL_FETCHES)) continue;
+    if (n >= 3 || i.comments >= 100 || (i.comments > 0 && checks >= MAX_DETAIL_FETCHES)) continue;
     perRepo.set(i.repo, n + 1);
     if (i.comments > 0) checks++; // an issue without comments is judged on its body alone
     picked.push(i);
@@ -552,38 +609,42 @@ async function collectGithub(io) {
     let comments = [];
     if (issue.comments > 0) {
       try {
-        // The oldest ten: Algora's bot answers the /bounty command within
-        // seconds, and longer pages were the group's largest JSON parse.
-        comments = await io.get(`https://api.github.com/repos/${issue.repo}/issues/${issue.number}/comments?per_page=10`, { headers });
+        // Recheck the whole bounded thread, including changed terms after
+        // the first ten comments. Crowded threads are excluded above.
+        comments = await io.get(`https://api.github.com/repos/${issue.repo}/issues/${issue.number}/comments?per_page=100`, { headers });
+        if (!Array.isArray(comments)) throw new SourceError("bad_shape");
       } catch {
         detailsFailed++;
         return null;
       }
     }
-    return parseGithubBounty(issue, comments);
+    return parseGithubBounty(issue, comments) || { source: "github-bounty", kind: "bounty", external_id: issue.external_id,
+      title: `${issue.repo}#${issue.number}: ${issue.title}`, url: issue.external_id,
+      fit: 1, fit_note: "No active platform bounty verified.", pay_text: "" };
   }));
-  return { seen: issues.length, leads: leads.filter(Boolean), detailsFailed,
-    touch: issues.filter((i) => known.has(i.external_id)).map((i) => i.external_id) };
+  return { seen: listOf(search.items).length, leads: leads.filter(Boolean), detailsFailed };
 }
 
 async function collectKons(io) {
-  const open = parseKonsSitemap(await io.get(KONS_SITEMAP_URL, { text: true }), io.now);
-  const known = await io.stored("kons", open.map((e) => e.id));
+  const sitemap = await io.get(KONS_SITEMAP_URL, { text: true });
+  if (!/<urlset\b/.test(sitemap)) throw new SourceError("bad_shape");
+  const open = parseKonsSitemap(sitemap, io.now);
   let detailsFailed = 0;
-  const leads = await Promise.all(open.filter((e) => !known.has(e.id)).slice(0, MAX_DETAIL_FETCHES).map(async (e) => {
+  const leads = await Promise.all(open.slice(0, MAX_DETAIL_FETCHES).map(async (e) => {
     try {
-      return parseKonsAssignment(await io.get(`https://kons.no/assignment/${e.id}`, { text: true }), e.id);
+      const lead = parseKonsAssignment(await io.get(`https://kons.no/assignment/${e.id}`, { text: true }), e.id);
+      if (!lead) throw new SourceError("bad_shape");
+      return lead;
     } catch {
       detailsFailed++;
       return null;
     }
   }));
-  return { seen: open.length, leads: leads.filter(Boolean), detailsFailed,
-    touch: open.filter((e) => known.has(e.id)).map((e) => e.id) };
+  return { seen: open.length, leads: leads.filter(Boolean), detailsFailed };
 }
 
 async function collectFinn(io) {
-  const pages = await settle(FINN_TERMS.map((q) => io.get(`https://www.finn.no/job/job-search-page/api/search/SEARCH_ID_JOB_FULLTIME?q=${encodeURIComponent(q)}&job_duration=8099`)));
+  const pages = await settle(FINN_TERMS.map(async (q) => requireArray(await io.get(`https://www.finn.no/job/job-search-page/api/search/SEARCH_ID_JOB_FULLTIME?q=${encodeURIComponent(q)}&job_duration=8099`), "docs")));
   if (!pages.ok.length) throw new SourceError(pages.failed);
   const docs = pages.ok.flatMap((j) => listOf(j && j.docs));
   return { seen: docs.length, leads: parseFinn({ docs }), failed: pages.failed };
@@ -601,9 +662,14 @@ export const LEAD_SOURCES = {
 
 // ---- The pass ----
 const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%SZ','now')";
-const TOUCH_SQL = (n) => `UPDATE leads SET seen_at = ${NOW_SQL}, updated_at = ${NOW_SQL},
-  status = CASE WHEN status = 'expired' THEN 'new' ELSE status END
-  WHERE source = ? AND external_id IN (${Array(n).fill("?").join(",")})`;
+// Reassess already-stored rows even when they no longer pass fit/deadline
+// rules. This corrects old unsuitable studies and regional duplicates without
+// inserting hundreds of rejected listings or changing human status/notes.
+const REASSESS_SQL = `UPDATE leads SET
+  fit = CASE WHEN kind = 'study' AND notes LIKE '%[eligibility:confirmed]%' AND ? = 5 THEN fit ELSE ? END,
+  fit_note = CASE WHEN kind = 'study' AND notes LIKE '%[eligibility:confirmed]%' AND ? = 5 THEN fit_note ELSE ? END, deadline = ?,
+  pay_text = ?, pay_usd = ?, hourly_usd = ?, hours = ?, seen_at = ${NOW_SQL}, updated_at = ${NOW_SQL}
+  WHERE source = ? AND external_id = ?`;
 // Unseen for 14 days, or past its own deadline (Oslo date): either way the
 // work is gone, so it leaves the Today list instead of lingering.
 const EXPIRE_SQL = `UPDATE leads SET status = 'expired', updated_at = ${NOW_SQL}
@@ -632,11 +698,11 @@ async function runSource(name, io) {
   try {
     const r = await src.collect(io);
     return { name, source: src.source, seen: r.seen || 0, leads: listOf(r.leads), touch: listOf(r.touch),
-      failed: r.failed || "", detailsFailed: r.detailsFailed || 0 };
+      failed: r.failed || "", answered: true, detailsFailed: r.detailsFailed || 0 };
   } catch (e) {
     const reason = e instanceof SourceError ? e.reason : "error";
     // Out of budget before its first request: the source never ran.
-    return { name, source: src.source, seen: 0, leads: [], touch: [], failed: reason, skipped: reason === "budget", detailsFailed: 0 };
+    return { name, source: src.source, seen: 0, leads: [], touch: [], failed: reason, answered: false, skipped: reason === "budget", detailsFailed: 0 };
   }
 }
 
@@ -649,10 +715,10 @@ async function openRun(env, trigger) {
 
 // One pass over the named collectors (CRON_GROUPS or a manual list). One
 // failing source never fails the others; a source's stale leads expire only
-// when that source answered this run. The run row's error field carries one
+// when that source answered completely this run. The run row's error field carries one
 // marker per source: "mercor:ok:12" (leads kept), "github:fail:HTTP_403",
 // "kons:skipped" (budget spent first), plus "<name>:details_failed:N",
-// "expired:N" and "crash:..." when the pass broke. Status is ok when at
+// "seen:mercor=298,...", "expired:N" and "crash:..." when the pass broke. Status is ok when at
 // least one source answered. Throws only when D1 cannot open the run row.
 export async function collectLeads(env, trigger, sources, opts = {}) {
   const how = trigger === "cron" ? "cron" : "manual";
@@ -663,7 +729,7 @@ export async function collectLeads(env, trigger, sources, opts = {}) {
     WHERE agent = ? AND status = 'running' AND started_at < strftime('%Y-%m-%dT%H:%M:%SZ','now', ?)`)
     .bind(LEADS_AGENT, `-${STUCK_RUN_MINUTES} minutes`).run().catch(() => null);
   const runId = await openRun(env, how);
-  const out = { status: "error", seen: 0, added: 0, updated: 0, expired: 0, error: "" };
+  const out = { status: "error", seen: 0, added: 0, updated: 0, expired: 0, error: "", source_stats: [] };
   const markers = [];
   try {
     if (!names.length) throw new Error(`no known source in [${listOf(sources).join(",")}]`);
@@ -675,29 +741,50 @@ export async function collectLeads(env, trigger, sources, opts = {}) {
       r.kept = keepBest(r.leads, r.source, today);
       upserts.push(...r.kept);
       out.seen += r.seen;
-      markers.push(r.skipped ? `${r.name}:skipped` : r.failed ? `${r.name}:fail:${r.failed}` : `${r.name}:ok:${r.kept.length + r.touch.length}`);
+      const partial = r.answered && (r.failed || r.detailsFailed);
+      const state = r.skipped ? "skipped" : !r.answered ? "fail" : partial ? "partial" : "ok";
+      markers.push(r.skipped ? `${r.name}:skipped` : !r.answered ? `${r.name}:fail:${r.failed}` : `${r.name}:${state}:${r.kept.length}`);
+      if (r.answered && r.failed) markers.push(`${r.name}:reason:${r.failed}`);
+      out.source_stats.push({ source: r.name, status: state, seen: r.seen, kept: r.kept.length, filtered: r.leads.length - r.kept.length, detail_failures: r.detailsFailed, error: r.failed });
       if (r.detailsFailed) markers.push(`${r.name}:details_failed:${r.detailsFailed}`);
     }
-    // One batch: count, upserts, touches of still-listed leads, expiry for
-    // sources that answered, count again. A batch is one transaction, so the
-    // two counts tell new rows from refreshed ones exactly.
+    // One batch: count, suitable upserts, reassessment of existing rejected
+    // rows, expiry for complete sources, count again. Source-local failure
+    // must never turn an outage into an authoritative expiry decision.
     const sourceNames = [...new Set(results.map((r) => r.source))];
     const count = () => env.DB.prepare(`SELECT COUNT(*) AS n FROM leads WHERE source IN (${sourceNames.map(() => "?").join(",")})`).bind(...sourceNames);
     const writes = upserts.map((l) => env.DB.prepare(LEAD_UPSERT_SQL).bind(...leadUpsertArgs(l)));
-    const touches = results.filter((r) => r.touch.length).map((r) => env.DB.prepare(TOUCH_SQL(r.touch.length)).bind(r.source, ...r.touch));
-    const expiries = results.filter((r) => !r.failed && !r.skipped).map((r) => env.DB.prepare(EXPIRE_SQL).bind(r.source, `-${EXPIRE_DAYS} days`, today));
-    if (writes.length || touches.length || expiries.length) {
+    const known = await env.DB.prepare(`SELECT source, external_id FROM leads WHERE source IN (${sourceNames.map(() => "?").join(",")})`)
+      .bind(...sourceNames).all().then((r) => new Set(listOf(r.results).map((l) => `${l.source}|${l.external_id}`)))
+      .catch((e) => { throw new Error(`nothing written (${e && e.message ? e.message : e})`); });
+    const reassess = [];
+    for (const r of results) {
+      const keptIds = new Set(r.kept.map((l) => l.external_id));
+      const done = new Set();
+      for (const raw of r.leads) {
+        const id = String(raw && raw.external_id || "");
+        if (!known.has(`${r.source}|${id}`) || keptIds.has(id) || done.has(id)) continue;
+        const l = normalizeLead({ ...raw, source: r.source });
+        if (!l) continue;
+        done.add(id);
+        reassess.push(env.DB.prepare(REASSESS_SQL).bind(l.fit, l.fit, l.fit, l.fit_note, l.deadline, l.pay_text, l.pay_usd, l.hourly_usd, l.hours, l.source, l.external_id));
+      }
+    }
+    const expiries = results.filter((r) => r.answered && !r.failed && !r.detailsFailed).map((r) => env.DB.prepare(EXPIRE_SQL).bind(r.source, `-${EXPIRE_DAYS} days`, today));
+    if (writes.length || reassess.length || expiries.length) {
       // A batch is all or nothing, so a failure means no lead was written.
-      const res = await env.DB.batch([count(), ...writes, ...touches, ...expiries, count()])
+      const res = await env.DB.batch([count(), ...writes, ...reassess, ...expiries, count()])
         .catch((e) => { throw new Error(`nothing written (${e && e.message ? e.message : e})`); });
       const rows = (i) => Number(res[i] && res[i].results && res[i].results[0] && res[i].results[0].n) || 0;
       const changes = (from, n) => res.slice(from, from + n).reduce((s, x) => s + (Number(x && x.meta && x.meta.changes) || 0), 0);
       out.added = Math.max(0, rows(res.length - 1) - rows(0));
-      out.updated = Math.max(0, writes.length - out.added) + changes(1 + writes.length, touches.length);
-      out.expired = changes(1 + writes.length + touches.length, expiries.length);
+      out.updated = Math.max(0, writes.length - out.added) + changes(1 + writes.length, reassess.length);
+      out.expired = changes(1 + writes.length + reassess.length, expiries.length);
       if (out.expired) markers.push(`expired:${out.expired}`);
     }
-    out.status = results.some((r) => !r.failed && !r.skipped) ? "ok" : "error";
+    out.status = results.some((r) => r.answered && (!r.detailsFailed || r.leads.length)) ? "ok" : "error";
+    // Every run durably distinguishes an empty feed from a filtering result.
+    markers.push(`seen:${results.map((r) => `${r.name}=${r.seen}`).join(",")}`);
     out.error = markers.join(" ");
   } catch (e) {
     out.status = "error";

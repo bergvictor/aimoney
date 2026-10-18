@@ -1,6 +1,6 @@
 # AIMoney Lab
 
-Victor's private money cockpit. Goal, set by the owner on 2026-10-16: help him
+Victor's private money cockpit. Goal, reaffirmed by the owner on 2026-10-18: help him
 make as much money as possible. The dashboard opens on **Today**: the money
 that has actually come in, and a ranked list of paid work he can pick up next.
 
@@ -123,6 +123,19 @@ pythonw.exe scripts/push_cockpit.py --in payload.json --out result.json \
   scrubbed of it, and requests never follow a redirect.
 - Tests: `python -m unittest scripts/test_push_cockpit.py` (a fake API on
   127.0.0.1).
+
+## Delivery from MAIN
+
+The Windows production path is `deploy/cockpit-delivery.mjs` with its versioned
+manifest. It stages committed runtime files from fresh remote master, publishes
+Pages and the lead-only Worker, then checks live asset hashes, revision, private
+API denial and cron schedules. Use pinned Windows Wrangler 4.131.1 via
+`--wrangler-dist` if the repo dependencies came from Linux.
+
+The existing admin connection can be rotated together with
+`scripts/sync-admin-token.mjs --rotate --report ABS_PRIVATE_REPORT`; an interrupted
+rotation is retried with `--resume`. The credential stays in the existing Pages
+and Worker secret plus the gitignored `.dev.vars`, never in reports.
 
 ## Quick start
 

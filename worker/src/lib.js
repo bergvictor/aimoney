@@ -146,23 +146,55 @@ export function parsePay(text) {
 }
 
 // Ranking: expected USD per hour of Victor's time, times fit/10. Known pay
-// counts in full; unknown pay falls back to a cautious per-kind rate at half
-// weight, so a guess never outranks a real number at the same fit. A
+// counts in full only when its hourly rate or duration is stated. Assumed
+// duration and unknown pay are discounted; these are ranking estimates. A
 // consulting contract's total value is not his hourly pay, so consulting
 // needs an hourly rate or stated hours to count as known.
 const DEFAULT_HOURS = { labeling: 10, study: 1, bounty: 8, consulting: 40, gig: 10 };
 const FALLBACK_HOURLY = { labeling: 30, study: 40, bounty: 20, consulting: 80, gig: 25 };
+const ANNUAL_PAY = /(?:per\s+year|\/\s*(?:year|yr)|annually|annual salary)\b/i;
 export function leadHourly(l) {
   const kind = LEAD_KINDS.includes(l && l.kind) ? l.kind : "gig";
+  const annual = ANNUAL_PAY.test(String(l && l.pay_text || "")) ? Number(l && l.pay_usd) || parsePay(l.pay_text).pay_usd : 0;
+  if (annual > 0) return { usd: annual / 2000, known: false };
   const hourly = Number(l && l.hourly_usd) || 0;
-  if (hourly > 0) return { usd: hourly, known: true };
+  if (Number.isFinite(hourly) && hourly > 0) return { usd: hourly, known: true };
   const pay = Number(l && l.pay_usd) || 0;
   const hours = Number(l && l.hours) || 0;
-  if (pay > 0 && hours > 0) return { usd: pay / hours, known: true };
-  if (pay > 0 && kind !== "consulting") return { usd: pay / DEFAULT_HOURS[kind], known: true };
+  if (Number.isFinite(pay) && pay > 0 && Number.isFinite(hours) && hours > 0) return { usd: pay / hours, known: true };
+  if (Number.isFinite(pay) && pay > 0 && kind !== "consulting") return { usd: pay / DEFAULT_HOURS[kind], known: false };
   return { usd: FALLBACK_HOURLY[kind], known: false };
 }
+// Study audience/country eligibility is not established by a keyword match.
+// Only the human-owned notes marker confirms it; collectors preserve notes.
+const LEAD_OSLO_DAY = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo" });
+export function leadEligibility(l, now = new Date()) {
+  const markers = [...String(l && l.notes || "").matchAll(/\[eligibility:(confirmed|unknown|ineligible)\]/g)];
+  const marked = markers.length ? markers[markers.length - 1][1] : "";
+  if (marked === "ineligible") return { status: "ineligible", reason: "Marked ineligible" };
+  const deadline = String(l && l.deadline || "");
+  if (deadline && deadline < LEAD_OSLO_DAY.format(new Date(now))) {
+    return { status: "ineligible", reason: "Deadline has passed" };
+  }
+  if (l && l.kind === "study" && marked !== "confirmed") {
+    return { status: "unknown", reason: "Study eligibility needs confirmation" };
+  }
+  if (clamp10(l && l.fit, 5) < 6) return { status: "ineligible", reason: "Does not meet the suitability threshold" };
+  if (!l || !l.url) return { status: "unknown", reason: "Application link needs review" };
+  return { status: "confirmed", reason: l.kind === "study" ? "Eligibility confirmed by you" : "Matches the source and suitability checks" };
+}
+
+export function leadPayBasis(l) {
+  if (ANNUAL_PAY.test(String(l && l.pay_text || ""))) return "estimated_annual_hours";
+  if (Number.isFinite(Number(l && l.hourly_usd)) && Number(l && l.hourly_usd) > 0) {
+    return Number(l && l.pay_usd) > 0 && Number(l && l.hours) > 0 ? "stated_duration" : "stated_hourly";
+  }
+  if (Number(l && l.pay_usd) > 0 && Number(l && l.hours) > 0) return "stated_duration";
+  return Number(l && l.pay_usd) > 0 && l.kind !== "consulting" ? "estimated_duration" : "estimated_rate";
+}
+
 export function leadScore(l) {
+  if (l && l.kind === "study" && leadEligibility(l).status !== "confirmed") return 0;
   const { usd, known } = leadHourly(l);
   return Math.round(usd * (clamp10(l && l.fit, 5) / 10) * (known ? 1 : 0.5) * 10) / 10;
 }
@@ -172,16 +204,23 @@ const oneLine = (v, max) => String(v == null ? "" : v).replace(/\s+/g, " ").trim
 // One lead from any collector or the daily loop, cleaned to the leads
 // columns. null when it lacks a source or title, or links anywhere but the
 // web. Pay fields fall back to what parsePay reads from pay_text.
+const validLeadDay = (raw) => {
+  const day = String(raw || "").slice(0, 10);
+  const t = Date.parse(day);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === day ? day : "";
+};
 export function normalizeLead(x) {
   const o = x && typeof x === "object" ? x : {};
   const source = oneLine(o.source, 40).toLowerCase();
   const title = oneLine(o.title, 300);
   const url = oneLine(o.url, 500);
   if (!source || !title) return null;
-  if (url && !/^https?:\/\//i.test(url)) return null;
+  if (url) {
+    try { const parsedUrl = new URL(url); if (!["http:", "https:"].includes(parsedUrl.protocol) || !parsedUrl.hostname) return null; } catch { return null; }
+  }
   const pay_text = oneLine(o.pay_text, 200);
   const parsed = parsePay(pay_text);
-  const whole = (v) => Math.max(0, Math.round(Number(v) || 0));
+  const whole = (v) => { const n = Math.round(Number(v)); return Number.isSafeInteger(n) && n > 0 ? n : 0; };
   const h = Number(o.hours);
   return {
     source,
@@ -195,7 +234,7 @@ export function normalizeLead(x) {
     hours: Number.isFinite(h) && h > 0 ? Math.round(h * 100) / 100 : parsed.hours,
     fit: clamp10(o.fit, 5),
     fit_note: oneLine(o.fit_note, 300),
-    deadline: /^\d{4}-\d{2}-\d{2}/.test(String(o.deadline || "")) ? String(o.deadline).slice(0, 10) : "",
+    deadline: validLeadDay(o.deadline),
   };
 }
 
@@ -218,25 +257,38 @@ export const leadUpsertArgs = (l) => [l.source, l.kind, l.external_id, l.title, 
 // is required. Refunds and fees are stored negative. amount_cents is in the
 // event's own currency; more than 50,000,000 is rejected as a likely
 // dollars-for-cents mistake. Returns { value } or { error }.
-export function normalizeMoney(x) {
+export function normalizeMoney(x, now = new Date()) {
   const o = x && typeof x === "object" ? x : {};
-  const source = oneLine(o.source, 40).toLowerCase();
-  if (!source) return { error: "source is required" };
+  const source = oneLine(o.source, 41).toLowerCase();
+  if (!source || source.length > 40) return { error: "source is required and must be at most 40 characters" };
   const evidence = oneLine(o.evidence, 500);
   if (!evidence) return { error: "evidence is required: money only counts with a receipt" };
-  const amount = Number(o.amount_cents);
-  if (!Number.isInteger(amount) || amount === 0) return { error: "amount_cents must be a non-zero whole number of cents" };
+  const amount = o.amount_cents;
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount === 0) return { error: "amount_cents must be a non-zero whole number of cents" };
   if (Math.abs(amount) > 50000000) return { error: "amount_cents is too large (cents, not dollars?)" };
-  const kind = MONEY_KINDS.includes(o.kind) ? o.kind : "income";
+  if (o.kind !== undefined && !MONEY_KINDS.includes(o.kind)) return { error: "kind must be income, refund, fee or transfer" };
+  const kind = o.kind === undefined ? "income" : o.kind;
+  if (kind === "income" && amount < 0) return { error: "income must be positive; use refund or fee for money returned or spent" };
   const amount_cents = kind === "refund" || kind === "fee" ? -Math.abs(amount) : Math.abs(amount);
-  const currency = oneLine(o.currency || "USD", 3).toUpperCase();
+  const currency = String(o.currency === undefined ? "USD" : o.currency).trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) return { error: "currency must be a three-letter code" };
-  const t = Date.parse(String(o.occurred_at || ""));
-  if (!Number.isFinite(t)) return { error: "occurred_at must be a date" };
+  const rawDate = String(o.occurred_at || "").trim();
+  const day = rawDate.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2}))?$/.test(rawDate) ||
+      !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) {
+    return { error: "occurred_at must be a valid ISO date or timestamp" };
+  }
+  const t = Date.parse(rawDate);
+  if (!Number.isFinite(t)) return { error: "occurred_at must be a valid ISO date or timestamp" };
+  if (t > new Date(now).getTime() + 300000) return { error: "occurred_at cannot be in the future: record received money only" };
   const occurred_at = new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const external_id = oneLine(o.external_id, 301);
+  if (external_id.length > 300) return { error: "external_id must be at most 300 characters" };
   return { value: {
     occurred_at, source, line: oneLine(o.line, 80), kind, amount_cents, currency, evidence,
-    external_id: oneLine(o.external_id || `${occurred_at}|${amount_cents}|${currency}|${evidence}`, 300),
+    // Wording edits to evidence must not create money. Without a provider id,
+    // events at the same instant, kind, amount and currency are one receipt.
+    external_id: external_id || [occurred_at, kind, amount_cents, currency].join("|"),
   } };
 }
 

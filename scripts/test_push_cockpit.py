@@ -465,7 +465,12 @@ class MoneyChecks(unittest.TestCase):
         self.assertEqual(self.check(kind="refund", amount_cents=-500)[0]["amount_cents"], -500)
         self.assertEqual(self.check(amount_cents=1250.0)[0]["amount_cents"], 1250)
         self.assertEqual(self.check(occurred_at="Tue, 19 Aug 2026 10:00:00 +0200")[0]["occurred_at"], "2026-08-19T08:00:00Z")
-        self.assertEqual(self.check(external_id=None)[2], ["no external_id, so a repeat is only caught by date, amount and evidence"])
+        self.assertEqual(self.check(external_id=None)[2], ["no external_id, so source, timestamp, kind, amount and currency identify a receipt; evidence wording changes do not create another event"])
+
+    def test_future_allowance_matches_the_api_five_minutes(self):
+        self.assertIsNone(self.check(occurred_at="2026-10-16T12:05:00Z")[1])
+        self.assertIn("in the future", self.check(occurred_at="2026-10-16T12:05:01Z")[1])
+        self.assertIn("in the future", self.check(occurred_at="2026-10-17T00:00:00Z")[1])
 
 
 class LeadChecks(unittest.TestCase):

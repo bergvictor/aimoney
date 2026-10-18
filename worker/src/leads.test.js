@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import worker from "./index.js";
 import {
-  CRON_GROUPS, LEAD_SOURCES, MAX_PER_SOURCE, collectLeads, cronSources, leadFit, parseAlignerr, parseFinn,
+  CRON_GROUPS, LEAD_SOURCES, MAX_PER_SOURCE, collectLeads, cronSources, leadFit, parseAlignerr, parseAlignerrDetail, parseFinn,
   parseGithubBounty, parseGithubSearch, parseKonsAssignment, parseKonsSitemap, parseMercor, parseUserInterviews,
 } from "./leads.js";
 
@@ -151,7 +151,7 @@ describe("parseMercor", () => {
     assert.equal(leads.list_AAABoRiaKGOq5ceLrrpLR6zE.pay_text, "$200 per task");
     assert.equal(leads.list_AAABoRiaKGOq5ceLrrpLR6zE.fit, 7);
     assert.equal(leads.list_AAABoGjGzv03O8zFAm9KAp7n.pay_text, "$15k-30k per year");
-    assert.equal(leads.list_AAABoGjGzv03O8zFAm9KAp7n.hourly_usd, 11); // 22,500 a year over 2,000 hours
+    assert.equal(leads.list_AAABoGjGzv03O8zFAm9KAp7n.hourly_usd, undefined, "annual salary is not an advertised hourly rate");
   });
   it("drops listings that are not open or carry no usable id", () => {
     const listings = [{ ...MERCOR.listings[0], status: "closed" }, { ...MERCOR.listings[0], listingId: "../x" }, { ...MERCOR.listings[0], disableApplications: true }];
@@ -174,6 +174,52 @@ describe("parseAlignerr", () => {
   });
 });
 
+describe("source suitability regressions", () => {
+  it("prefers a generic Alignerr variant over a foreign landing page in either order", () => {
+    const foreign = ALIGNERR_PYTHON.jobs[0];
+    const generic = ALIGNERR_PYTHON.jobs[2];
+    for (const jobs of [[foreign, generic], [generic, foreign]]) {
+      const [lead] = parseAlignerr({ jobs });
+      assert.equal(lead.fit, 9);
+      assert.ok(lead.url.endsWith(generic.id));
+    }
+    assert.equal(parseAlignerr({ jobs: [foreign] })[0].fit, 1);
+  });
+  it("does not confuse talent pools, Mac-only roles or executive consulting with ready work", () => {
+    for (const title of ["Data Scientist Talent Network", "Application Users - PyCharm on macOS - Code", "Generalist (Must own MacBook)"]) {
+      assert.ok(leadFit({ kind: "labeling", text: title + " | Software Engineering", remote: true }).fit < 6, title);
+    }
+    assert.equal(leadFit({ kind: "consulting", text: "Software and data systems", role: "Fungerende avdelingsdirektør", place: "Oslo", onsite: true }).fit, 3);
+  });
+  it("does not turn unknown study eligibility into actionable fit", () => {
+    for (const title of ["Feminine-care products", "Healthcare study", "ChatGPT user research", "Python developers research"]) {
+      const fit = leadFit({ kind: "study", text: title, remote: true });
+      assert.ok(fit.fit < 6, title);
+      assert.match(fit.fit_note, /eligibility unverified/);
+    }
+  });
+  it("uses restrictions in otherwise-relevant Mercor descriptions", () => {
+    const listings = [{ ...MERCOR.listings[0], description: "Only residents of the United States may apply." }];
+    assert.equal(parseMercor({ listings })[0].fit, 1);
+  });
+  it("reads Mercor application closures and excludes explicit full-time or hardware-only descriptions", () => {
+    const base = { ...MERCOR.listings[0], title: "Software Engineering Expert", listingDomain: "Software Engineering" };
+    const [closed] = parseMercor({ listings: [{ ...base, description: "Applications close Friday, October 16, 2026 at 12:00 p.m. Pacific." }] });
+    assert.equal(closed.deadline, "2026-10-16");
+    for (const description of ["This is a standing listing, not a specific job opening", "This is a full-time engagement", "You must integrate complex physical products", "Needs database-engine internals experience"]) {
+      assert.ok(parseMercor({ listings: [{ ...base, description }] })[0].fit < 6);
+    }
+  });
+  it("keeps required physical attendance outside Oslo ineligible even with home-office wording", () => {
+    const html = konsPage({ ...KONS_POSTING, title: "Python-utvikler", description: "API integration", jobLocation: { address: { addressLocality: "Trondheim; hybrid med fysisk oppmøte og hjemmekontor" } } });
+    assert.equal(parseKonsAssignment(html, "a02Ts00001IMHKJIA5").fit, 2);
+  });
+  it("withdraws a bot-funded bounty when a later bot comment cancels it", () => {
+    const issue = parseGithubSearch({ items: [{ ...GH_743, comments: 3 }] })[0];
+    assert.equal(parseGithubBounty(issue, [...COMMENTS_743, { user: { login: "algora-pbc[bot]" }, body: "This bounty has been cancelled." }]), null);
+  });
+});
+
 describe("parseUserInterviews", () => {
   const leads = byId(parseUserInterviews(USER_INTERVIEWS));
   it("reads pay, duration, Oslo deadline and the apply link", () => {
@@ -184,7 +230,7 @@ describe("parseUserInterviews", () => {
     assert.equal(s.pay_text, "$10.00 via choice of dozens of digital gift cards · 10 minutes");
     assert.equal(Math.round(s.hours * 60), 10);
     assert.equal(s.deadline, "2026-10-17"); // 19:00 Central on the 16th is 02:00 in Oslo on the 17th
-    assert.deepEqual([s.fit, s.fit_note], [6, "Online study, no country limit stated."]);
+    assert.deepEqual([s.fit, s.fit_note], [5, "Online study, Norway and participant eligibility unverified."]);
   });
   it("skips in-person, local and other-country studies", () => {
     assert.deepEqual([leads["457753"].fit, leads["457753"].fit_note], [1, "In person in Vancouver, WA."]);
@@ -193,7 +239,8 @@ describe("parseUserInterviews", () => {
   });
   it("rates studies for an audience he is not in low, and tech audiences up", () => {
     assert.deepEqual([leads["457575"].fit, leads["457575"].fit_note], [3, "Aimed at moms."]);
-    assert.equal(leads["457319"].fit, 7);
+    assert.equal(leads["457319"].fit, 5);
+    assert.match(leads["457319"].fit_note, /eligibility unverified/);
   });
 });
 
@@ -353,7 +400,15 @@ async function withFetch(routes, fn) {
     globalThis.fetch = orig;
   }
 }
+// Synthetic detail shape paired with the trimmed real search responses.
+const alignerrDetail = (job) => `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: { job } } })}</script>`;
+const alignerrPageFor = (url) => {
+  const id = url.split("/").pop();
+  const x = [...ALIGNERR_NORWEGIAN.jobs, ...ALIGNERR_PYTHON.jobs].find((j) => j.id === id);
+  return alignerrDetail({ id, name: x.title, shortDescription: x.description, location: "Norway", countryCode: "NO", isActive: true });
+};
 const ALIGNERR_ROUTES = [
+  ["https://www.alignerr.com/jobs/", alignerrPageFor],
   ["https://www.alignerr.com/api/jobs?limit=60&offset=0&search=norwegian", ALIGNERR_NORWEGIAN],
   ["https://www.alignerr.com/api/jobs?limit=60&offset=0&search=russian", { jobs: [], total: 0, offset: 0, limit: 60 }],
   ["https://www.alignerr.com/api/jobs?limit=60&offset=0&search=python", ALIGNERR_PYTHON],
@@ -372,7 +427,7 @@ describe("collectLeads", () => {
     assert.equal(run.agent, "leads-v1");
     assert.equal(run.trigger, "manual");
     assert.equal(run.status, "ok");
-    assert.equal(run.error, "mercor:fail:HTTP_503 alignerr:ok:2");
+    assert.equal(run.error, "mercor:fail:HTTP_503 alignerr:ok:2 seen:mercor=0,alignerr=5");
     assert.equal(run.signals_seen, 5); // alignerr listings fetched: 2 + 0 + 3
     assert.equal(run.added, 2);
     assert.equal(run.updated, 0);
@@ -408,7 +463,7 @@ describe("collectLeads", () => {
     assert.equal(status["applied-role"], "applied", "a human's status never expires");
     assert.equal(status["recent-role"], "new", "a deadline today is still open");
     assert.equal(status.list_old, "new", "mercor failed this run, so its leads stay");
-    assert.equal(lastRun(DB).error, "mercor:fail:network alignerr:ok:2 expired:2");
+    assert.equal(lastRun(DB).error, "mercor:fail:network alignerr:ok:2 expired:2 seen:mercor=0,alignerr=5");
   });
 
   it("says nothing was written when the write batch fails", async () => {
@@ -426,19 +481,19 @@ describe("collectLeads", () => {
     assert.equal(MAX_PER_SOURCE, 30);
     assert.deepEqual([r.added, r.seen], [30, 40]);
     assert.deepEqual(rows(DB, "SELECT MIN(hourly_usd) AS lo, MAX(hourly_usd) AS hi, COUNT(*) AS n FROM leads"), [{ lo: 50, hi: 79, n: 30 }]);
-    assert.equal(lastRun(DB).error, "mercor:ok:30");
+    assert.equal(lastRun(DB).error, "mercor:ok:30 seen:mercor=40");
   });
 
-  it("drops leads whose deadline has passed", async () => {
+  it("drops suitable leads whose deadline has passed", async () => {
     const DB = makeD1();
-    await withFetch([["https://www.userinterviews.com/", USER_INTERVIEWS]], () =>
-      collectLeads({ DB }, "manual", ["userinterviews"], { now: Date.parse("2026-10-18T12:00:00Z") }));
-    assert.deepEqual(rows(DB, "SELECT external_id FROM leads ORDER BY external_id").map((l) => l.external_id), ["457319"]);
+    await withFetch([["https://kons.no/sitemap.xml", KONS_SITEMAP], ["https://kons.no/assignment/", KONS_PAGE_OSLO]], () =>
+      collectLeads({ DB }, "manual", ["kons"], { now: Date.parse("2026-10-29T12:00:00Z") }));
+    assert.deepEqual(rows(DB, "SELECT external_id FROM leads"), []);
   });
 
-  it("checks comments only for new GitHub issues and drops a label without money behind it", async () => {
+  it("rechecks stored GitHub terms and drops a label without money behind it", async () => {
     const DB = makeD1();
-    // tine1117#1 is stored already: refreshed from the search, not re-checked.
+    // A previously stored issue must have its current terms rechecked.
     DB.sql.prepare("INSERT INTO leads (source, kind, external_id, title, url, status, seen_at) VALUES ('github-bounty', 'bounty', ?, 'old', ?, 'new', '2026-09-01T00:00:00Z')")
       .run(GITHUB_SEARCH.items[1].html_url, GITHUB_SEARCH.items[1].html_url);
     const search = clone(GITHUB_SEARCH);
@@ -447,11 +502,13 @@ describe("collectLeads", () => {
     const r = await withFetch([
       ["https://api.github.com/search/issues?", search],
       [`${api}SecureBananaLabs/bug-bounty/issues/743/comments`, COMMENTS_743],
+      [`${api}tine1117/oss-hunter-livefire/issues/1/comments`, []],
       [`${api}oll4com/spaceapp/issues/65/comments`, COMMENTS_65],
       [`${api}SecureBananaLabs/bug-bounty/issues/2850/comments`, COMMENTS_2850],
     ], async (calls) => {
       const out = await collectLeads({ DB, GITHUB_TOKEN: "test-token" }, "cron", ["github"], { now: NOW });
-      assert.ok(!calls.some((c) => c.url.includes("tine1117")), "a stored issue is not re-checked");
+      assert.ok(calls.some((c) => c.url.includes("tine1117")), "a stored issue must be rechecked");
+      assert.ok(calls.filter((c) => c.url.includes("/comments")).every((c) => c.url.includes("per_page=100")));
       assert.ok(calls.every((c) => c.headers.authorization === "Bearer test-token" && /lead-collector/.test(c.headers["user-agent"])));
       return out;
     });
@@ -459,8 +516,9 @@ describe("collectLeads", () => {
     assert.deepEqual(stored.map((l) => l.external_id), [GH_743.html_url, GITHUB_SEARCH.items[1].html_url]);
     assert.equal(stored[0].pay_usd, 700);
     assert.ok(stored[1].seen_at > "2026-10-01", "the stored issue's seen_at is refreshed");
+    assert.ok(stored[1].fit < 6, "stored unsuitable terms must stop ranking");
     assert.deepEqual([r.added, r.updated], [1, 1]);
-    assert.equal(lastRun(DB).error, "github:ok:2");
+    assert.equal(lastRun(DB).error, "github:ok:1 seen:github=4");
   });
 
   it("names a GitHub rate limit and still finishes the run", async () => {
@@ -469,10 +527,10 @@ describe("collectLeads", () => {
       collectLeads({ DB }, "cron", ["github", "userinterviews"], { now: NOW }));
     const run = lastRun(DB);
     assert.equal(run.status, "ok");
-    assert.match(run.error, /^github:fail:HTTP_403 userinterviews:ok:\d+$/);
+    assert.match(run.error, /^github:fail:HTTP_403 userinterviews:ok:0 seen:github=0,userinterviews=6$/);
   });
 
-  it("fetches only Kons pages not stored yet, at most 10 a run", async () => {
+  it("rechecks stored Kons pages, at most 10 a run", async () => {
     const DB = makeD1();
     const ids = Array.from({ length: 13 }, (_, i) => `a02Ts00001TEST${String(i).padStart(2, "0")}A`);
     const sitemap = `<urlset>${ids.map((id, i) => `<url><loc>https://www.kons.no/assignment/${id}</loc><lastmod>2026-10-${String(15 - i).padStart(2, "0")}T10:00:00.000Z</lastmod><priority>0.7</priority></url>`).join("")}</urlset>`;
@@ -484,27 +542,94 @@ describe("collectLeads", () => {
     ], async (calls) => {
       await collectLeads({ DB }, "cron", ["kons"], { now: NOW });
       const pages = calls.filter((c) => c.url.includes("/assignment/")).map((c) => c.url.split("/").pop());
-      assert.deepEqual(pages, ids.slice(1, 11), "newest first, the stored one skipped, ten at most");
+      assert.deepEqual(pages, ids.slice(0, 10), "newest first, stored terms rechecked, ten at most");
     });
     const stored = rows(DB, "SELECT external_id, title, fit, deadline FROM leads WHERE title != 'known'");
     assert.deepEqual(stored, [{ external_id: ids[1], title: "Integrasjonsutvikler til EHF og Peppol – Statens innkrevingssentral", fit: 8, deadline: "2026-10-28" }]);
-    assert.equal(lastRun(DB).error, "kons:ok:2");
+    assert.equal(lastRun(DB).error, "kons:ok:1 seen:kons=13");
   });
 
   it("skips a source when the pass's fetch budget is spent before it starts", async () => {
     const DB = makeD1();
     await withFetch([["https://aws.api.mercor.com/", MERCOR], ["https://kons.no/", KONS_SITEMAP]], () =>
       collectLeads({ DB }, "manual", ["mercor", "kons"], { now: NOW, maxFetches: 1 }));
-    assert.match(lastRun(DB).error, /^mercor:ok:\d+ kons:skipped$/);
+    assert.match(lastRun(DB).error, /^mercor:ok:\d+ kons:skipped seen:mercor=8,kons=0$/);
   });
 
   it("finishes in error when every source fails, and throws only when no run row can open", async () => {
     const DB = makeD1();
     const r = await withFetch([["https://aws.api.mercor.com/", 500]], () => collectLeads({ DB }, "cron", ["mercor"], { now: NOW }));
     assert.equal(r.status, "error");
-    assert.deepEqual([lastRun(DB).status, lastRun(DB).error], ["error", "mercor:fail:HTTP_500"]);
+    assert.deepEqual([lastRun(DB).status, lastRun(DB).error], ["error", "mercor:fail:HTTP_500 seen:mercor=0"]);
     const dead = { prepare: () => ({ bind: () => ({ first: async () => { throw new Error("D1 down"); }, run: async () => { throw new Error("D1 down"); } }) }) };
     await assert.rejects(() => collectLeads({ DB: dead }, "cron", ["mercor"]), /D1 down/);
+  });
+});
+
+describe("collector reliability regressions", () => {
+  it("checks the real Alignerr country fields instead of trusting the Remote search card", () => {
+    const candidate = parseAlignerr(ALIGNERR_NORWEGIAN)[0];
+    const job = { id: ALIGNERR_NORWEGIAN.jobs[0].id, name: candidate.title, location: "Norway", countryCode: null, isActive: true };
+    assert.equal(parseAlignerrDetail(alignerrDetail(job), candidate).fit, 9);
+    const abroad = parseAlignerrDetail(alignerrDetail({ ...job, location: "United States", countryCode: "US" }), candidate);
+    assert.equal(abroad.fit, 4);
+    assert.match(abroad.fit_note, /Norway eligibility unverified/);
+    assert.equal(parseAlignerrDetail(alignerrDetail({ ...job, isActive: false }), candidate).fit, 1);
+    assert.equal(parseAlignerrDetail("<html>unknown</html>", candidate), null);
+  });
+  it("records bad-shape HTTP 200 responses as a failure, not an empty feed", async () => {
+    const DB = makeD1();
+    const r = await withFetch([["https://aws.api.mercor.com/", { error: "service unavailable" }]], () => collectLeads({ DB }, "cron", ["mercor"], { now: NOW }));
+    assert.equal(r.status, "error");
+    assert.match(lastRun(DB).error, /mercor:fail:bad_shape/);
+    assert.equal(r.source_stats[0].status, "fail");
+  });
+  it("records partial multi-query coverage and avoids expiring stale rows during partial coverage", async () => {
+    const DB = makeD1();
+    DB.sql.exec("INSERT INTO leads (source, external_id, title, seen_at) VALUES ('alignerr', 'outside-current-page', 'previous role', '2025-01-01T00:00:00Z')");
+    const r = await withFetch([["https://www.alignerr.com/api/jobs?limit=60&offset=0&search=norwegian", ALIGNERR_NORWEGIAN], ["https://www.alignerr.com/jobs/", alignerrPageFor], ["https://www.alignerr.com/", 503]], () => collectLeads({ DB }, "cron", ["alignerr"], { now: NOW }));
+    assert.equal(r.status, "ok");
+    assert.match(lastRun(DB).error, /alignerr:partial:1 alignerr:reason:HTTP_503/);
+    assert.equal(rows(DB, "SELECT status FROM leads WHERE external_id = 'outside-current-page'")[0].status, "new");
+    assert.deepEqual(r.source_stats[0], { source: "alignerr", status: "partial", seen: 2, kept: 1, filtered: 0, detail_failures: 0, error: "HTTP_503" });
+  });
+  it("downgrades existing study matches while preserving a human's notes and applied status", async () => {
+    const DB = makeD1();
+    DB.sql.exec("INSERT INTO leads (source, kind, external_id, title, fit, status, notes) VALUES ('userinterviews', 'study', '457319', 'old', 9, 'applied', 'Keep this note')");
+    const r = await withFetch([["https://www.userinterviews.com/", USER_INTERVIEWS]], () => collectLeads({ DB }, "cron", ["userinterviews"], { now: NOW }));
+    assert.equal(r.added, 0);
+    assert.equal(r.updated, 1);
+    const [lead] = rows(DB, "SELECT fit, fit_note, status, notes FROM leads");
+    assert.equal(lead.fit, 5);
+    assert.match(lead.fit_note, /eligibility unverified/);
+    assert.equal(lead.status, "applied");
+    assert.equal(lead.notes, "Keep this note");
+    assert.match(lastRun(DB).error, /userinterviews:ok:0 seen:userinterviews=6/);
+  });
+  it("preserves human-confirmed study eligibility on routine refresh but still applies explicit exclusions", async () => {
+    const DB = makeD1();
+    DB.sql.exec("INSERT INTO leads (source, kind, external_id, title, fit, fit_note, status, notes) VALUES ('userinterviews', 'study', '457319', 'confirmed study', 8, 'I checked the screener', 'new', '[eligibility:confirmed]')");
+    const refresh = (json) => withFetch([["https://www.userinterviews.com/", json]], () => collectLeads({ DB }, "cron", ["userinterviews"], { now: NOW }));
+    await refresh(USER_INTERVIEWS);
+    assert.deepEqual(rows(DB, "SELECT fit, fit_note, pay_usd FROM leads"), [{ fit: 8, fit_note: "I checked the screener", pay_usd: 100 }]);
+    const changed = clone(USER_INTERVIEWS);
+    changed.data.find((d) => d.id === "457319").attributes.publicTitle = "Online study (US Only)";
+    await refresh(changed);
+    assert.equal(rows(DB, "SELECT fit FROM leads")[0].fit, 1);
+  });
+  it("rechecks all bounded comments and removes revoked stored bounty fit", async () => {
+    const DB = makeD1();
+    const item = { ...GH_743, comments: 12 };
+    DB.sql.prepare("INSERT INTO leads (source, kind, external_id, title, fit, pay_usd) VALUES ('github-bounty', 'bounty', ?, 'old funded bounty', 9, 700)").run(item.html_url);
+    const comments = [...COMMENTS_743, ...Array.from({ length: 9 }, () => ({ user: { login: 'someone' }, body: 'discussion' })), { user: { login: "algora-pbc[bot]" }, body: "This bounty has been removed." }];
+    await withFetch([["https://api.github.com/search/", { items: [item] }], ["https://api.github.com/repos/", comments]], async (calls) => {
+      await collectLeads({ DB }, "cron", ["github"], { now: NOW });
+      assert.ok(calls.some((c) => c.url.endsWith("comments?per_page=100")));
+    });
+    const [lead] = rows(DB, "SELECT fit, fit_note, pay_usd FROM leads");
+    assert.equal(lead.fit, 1);
+    assert.equal(lead.pay_usd, 0);
+    assert.match(lead.fit_note, /No active platform bounty/);
   });
 });
 
@@ -526,7 +651,7 @@ describe("scheduled() routing by cron", () => {
       });
       const run = lastRun(DB);
       assert.deepEqual([run.agent, run.trigger, run.status], ["leads-v1", "cron", "error"]); // every source answered 503
-      assert.deepEqual(run.error.split(" ").map((m) => m.split(":")[0]), group);
+      assert.deepEqual(run.error.split(" ").filter((m) => !m.startsWith("seen:")).map((m) => m.split(":")[0]), group);
     });
   }
   it("an unknown cron runs nothing and says so", async () => {
@@ -557,7 +682,7 @@ describe("scheduled() routing by cron", () => {
       await waited;
       assert.ok(calls.length > 0 && calls.every((c) => new URL(c.url).hostname === "kons.no"));
     });
-    assert.match(lastRun(DB).error, /^kons:ok:\d+$/);
+    assert.match(lastRun(DB).error, /^kons:ok:\d+ seen:kons=2$/);
   });
   it("every collector belongs to exactly one cron group, and the deploy pins list the same crons", () => {
     const grouped = Object.values(CRON_GROUPS).flat();

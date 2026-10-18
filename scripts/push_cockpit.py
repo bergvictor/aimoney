@@ -168,8 +168,8 @@ def check_lead(x):
 def check_money(x, now=None):
     """(event, None, warnings) or (None, error, []). Stricter than the API
     where a slip would count wrong money: the currency must be given (the
-    API would assume USD), kind must be known (the API would count an unknown
-    kind as income) and a negative amount needs kind refund or fee."""
+    API would assume USD), kind must be known and a negative amount needs
+    kind refund or fee."""
     if not isinstance(x, dict):
         return None, "a money event must be a JSON object", []
     ev = {k: x[k] for k in MONEY_FIELDS if x.get(k) not in (None, "")}
@@ -197,10 +197,10 @@ def check_money(x, now=None):
     when = parse_time(ev.get("occurred_at"))
     if when is None:
         return None, "occurred_at must be a date such as 2026-10-16 or 2026-10-16T09:30:00Z", []
-    if when > (now or utc_now()) + dt.timedelta(days=2):
+    if when > (now or utc_now()) + dt.timedelta(minutes=5):
         return None, "occurred_at is in the future", []
     ev.update(source=source, kind=kind, amount_cents=amount, currency=currency, occurred_at=iso_z(when))
-    warnings = [] if one_line(ev.get("external_id")) else ["no external_id, so a repeat is only caught by date, amount and evidence"]
+    warnings = [] if one_line(ev.get("external_id")) else ["no external_id, so source, timestamp, kind, amount and currency identify a receipt; evidence wording changes do not create another event"]
     return ev, None, warnings
 
 

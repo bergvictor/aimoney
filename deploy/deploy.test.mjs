@@ -368,7 +368,7 @@ describe("verify.sh parses as a shell script (2026-10-16)", () => {
   // made verify.sh die with a syntax error at its live-revision gate, so the
   // revision, priority-list and freshness gates never ran (21 Sep to 16 Oct).
   it("sh -n accepts deploy/verify.sh", (t) => {
-    const r = spawnSync("sh", ["-n", "deploy/verify.sh"], { cwd: ROOT, encoding: "utf8", windowsHide: true });
+    const r = spawnSync(process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "sh", ["-n", "deploy/verify.sh"], { cwd: ROOT, encoding: "utf8", windowsHide: true, timeout: 15000 });
     if (r.error && r.error.code === "ENOENT") return t.skip("no sh on PATH");
     assert.equal(r.status, 0, `verify.sh does not parse: ${r.stderr}`);
   });

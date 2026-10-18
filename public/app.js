@@ -200,6 +200,9 @@ function activateTab(name, push) {
   // its own score, explained in place.
   const formula = $(".formula");
   if (formula) formula.classList.toggle("hidden", name === "today");
+  for (const selector of ["#agent-pill", "#btn-run"]) { const el = $(selector); if (el) el.classList.toggle("hidden", name === "today"); }
+  const collectorPill = $("#today-collector-status");
+  if (collectorPill) collectorPill.classList.toggle("hidden", name !== "today");
   if (push) {
     const url = new URL(location.href);
     url.searchParams.set("tab", name);
@@ -229,20 +232,21 @@ const TODAY_REFUSED_NOTE = "The saved token was refused (401). Enter the admin t
 const TODAY_COLLECT_REFRESH_MS = 10000; // the collector runs in the worker's waitUntil
 let todaySeq = 0; // a slow answer never paints over a newer one (token change, double tap)
 
-// Mirrors leadHourly in worker/src/lib.js: /api/today ships each lead's
-// score but not the hourly estimate behind it, so the card works it out from
-// the same row fields (a test pins the two together).
+// API pay_basis and hourly_estimate_usd retain source/estimate provenance.
+// Older responses use the same cautious fallback as the shared library.
 const LEAD_KIND_HOURS = { labeling: 10, study: 1, bounty: 8, consulting: 40, gig: 10 };
 const LEAD_KIND_FALLBACK_HOURLY = { labeling: 30, study: 40, bounty: 20, consulting: 80, gig: 25 };
 const leadHourlyEstimate = (l) => {
   const kind = Object.keys(LEAD_KIND_HOURS).includes(l && l.kind) ? l.kind : "gig";
+  const annual = /(?:per\s+year|\/\s*(?:year|yr)|annually|annual salary)\b/i.test(String(l && l.pay_text || "")) ? Number(l && l.pay_usd) || 0 : 0;
+  if (annual > 0) return { usd: annual / 2000, known: false, stated: false, basis: "Estimate: annual pay over 2,000 assumed working hours" };
   const hourly = Number(l && l.hourly_usd) || 0;
   if (hourly > 0) return { usd: hourly, known: true, stated: true, basis: "Hourly pay as the source states it" };
   const pay = Number(l && l.pay_usd) || 0;
   const hours = Number(l && l.hours) || 0;
   if (pay > 0 && hours > 0) return { usd: pay / hours, known: true, stated: false, basis: `Estimate: $${pay} over ${hours} h` };
   if (pay > 0 && kind !== "consulting") {
-    return { usd: pay / LEAD_KIND_HOURS[kind], known: true, stated: false, basis: `Estimate: $${pay} over ${LEAD_KIND_HOURS[kind]} h, typical for ${kind}` };
+    return { usd: pay / LEAD_KIND_HOURS[kind], known: false, stated: false, basis: `Estimate: $${pay} over ${LEAD_KIND_HOURS[kind]} h, typical for ${kind}` };
   }
   return { usd: LEAD_KIND_FALLBACK_HOURLY[kind], known: false, stated: false, basis: `Guess: no pay stated, so a typical ${kind} rate, counted at half weight in the score` };
 };
@@ -258,9 +262,13 @@ const leadPayHtml = (l) => {
 };
 const leadRateHtml = (l) => {
   const est = leadHourlyEstimate(l);
+  const provenance = { stated_hourly: "Source hourly rate", stated_duration: "Rate from stated pay and duration", estimated_duration: "Estimate using assumed duration", estimated_rate: "Estimated rate; hourly pay unverified", estimated_annual_hours: "Estimate using 2,000 annual working hours" }[l.pay_basis];
+  const converted = /£|GBP|€|EUR|NOK|\bkr\b/i.test(String(l.pay_text || ""));
+  const range = /\d\s*(?:-|–|to)\s*(?:[$£€]|[A-Z]{3})?\s*\d/i.test(String(l.pay_text || ""));
   const rate = `${usdWhole(est.usd)}/h`;
-  const label = est.stated ? rate : `≈ ${rate}${est.known ? "" : " guess"}`;
-  return `<span class="mono" title="${esc(est.basis)}">${esc(label)}</span>`;
+  const label = est.stated && !converted && !range ? rate : `≈ ${rate}${converted ? " converted" : range ? " midpoint" : est.known ? "" : " guess"}`;
+  const basis = converted ? "Approximate USD conversion for ranking; original source pay is shown above" : range ? "Midpoint of the stated range for ranking; not a promised rate" : est.basis;
+  return `<span class="mono" title="${esc(basis)}">${esc(label)}</span>${provenance ? ` <span class="muted">(${esc(provenance)})</span>` : ""}`;
 };
 const leadFitHtml = (l) =>
   `<span class="lead-fit"${l.fit_note ? ` title="${esc(l.fit_note)}"` : ""}>fit ${esc(l.fit)}/10</span>`;
@@ -294,17 +302,19 @@ const LEAD_MOVE_COPY = {
   lost: ["Mark lost", "Marked lost"],
 };
 
-const todayLeadHtml = (l, rank, today) => {
+const todayLeadHtml = (l, rank, today, review = false) => {
   const id = Number(l.id);
-  const acts = (LEAD_ACTIONS[l.status] || []).map(([status, label, cls]) =>
+  let acts = (LEAD_ACTIONS[l.status] || []).filter(([status]) => !review || status === "skipped").map(([status, label, cls]) =>
     `<button class="btn small${cls}" type="button" data-today-act="lead" data-id="${id}" data-status="${status}">${label}</button>`).join(" ");
-  const lastNote = String(l.notes || "").split("\n").map((s) => s.trim()).filter(Boolean).pop() || "";
+  if (review && l.kind === "study" && (!l.eligibility || l.eligibility.status === "unknown")) acts = `<button class="btn small" type="button" data-today-act="eligibility" data-id="${id}">Review eligibility</button> ` + acts;
+  const lastNote = String(l.notes || "").split("\n").map((s) => s.trim()).filter((s) => s && !/^\[eligibility:/.test(s)).pop() || "";
   const dates = leadDatesHtml(l, today);
   return `
     <li class="lead" data-lead-id="${id}">
       <div class="lead-title">${rank ? `<span class="rank">${rank}</span> ` : ""}${leadTitleHtml(l)}${l.status === "new" ? "" : ` ${statusPill(l.status)}`}</div>
       <div class="lead-meta muted">${esc(l.source)} · ${esc(l.kind)} · ${leadPayHtml(l)}</div>
       <div class="lead-meta muted">${leadRateHtml(l)} · score <b class="mono">${esc(l.score)}</b> · ${leadFitHtml(l)}${dates ? ` · ${dates}` : ""}</div>
+      ${l.eligibility ? `<div class="lead-meta muted">${esc(l.eligibility.reason)}</div>` : ""}
       ${lastNote ? `<div class="lead-note muted">Note: ${esc(lastNote.slice(0, 160))}</div>` : ""}
       <div class="lead-actions">${acts}</div>
     </li>`;
@@ -359,19 +369,32 @@ function todayMoneyHtml(t) {
     </section>`;
 }
 
+const leadCanRecommend = (l, today) => l.eligibility ? l.eligibility.status === "confirmed" :
+  l.kind !== "study" && Number(l.fit) >= 6 && Boolean(safeUrl(l.url)) && (!l.deadline || l.deadline >= today);
+
 function todayLeadsHtml(t, today) {
-  const leads = Array.isArray(t.leads) ? t.leads : [];
+  const leads = (Array.isArray(t.leads) ? t.leads : []).filter((l) => leadCanRecommend(l, today));
   const counts = t.lead_counts && typeof t.lead_counts === "object" ? t.lead_counts : {};
   const countLine = ["new", "applied", "doing"].filter((s) => Number(counts[s]) > 0).map((s) => `${Number(counts[s])} ${s}`).join(" · ");
   return `
     <section class="today-block" aria-labelledby="today-leads-h">
       <div class="today-head"><h2 id="today-leads-h">Paid work to pick up</h2>${countLine ? `<span class="muted mono">${countLine}</span>` : ""}</div>
-      <p class="muted today-lede">Best first. Score is the estimated $ per hour times fit/10, and pay that is not stated counts at half weight.</p>
+      <p class="muted today-lede">Best first. Score is the estimated $ per hour times fit/10, and assumed hours or unstated rates count at half weight. Study eligibility must be confirmed first.</p>
       ${leads.length
         ? `<ul class="lead-list">${leads.map((l, i) => todayLeadHtml(l, i + 1, today)).join("")}</ul>` +
           (Number(counts.new) > leads.length ? `<p class="muted">Showing the top ${leads.length} of ${Number(counts.new)} new leads.</p>` : "")
         : `<p class="muted">No new paid work right now. The collector adds leads when it runs, or collect now below.</p>`}
     </section>`;
+}
+
+function todayReviewHtml(t, today) {
+  const candidates = [...(Array.isArray(t.needs_review) ? t.needs_review : []), ...(Array.isArray(t.leads) ? t.leads.filter((l) => !leadCanRecommend(l, today)) : [])];
+  const rows = [...new Map(candidates.map((l) => [l.id, l])).values()];
+  if (!rows.length) return "";
+  return `<section class="today-block" aria-labelledby="today-review-h">
+    <div class="today-head"><h2 id="today-review-h">Check before spending time</h2></div>
+    <p class="muted">These leads are excluded from recommendations. Check country and participant requirements, deadline and payment method at the source.</p>
+    <ul class="lead-list">${rows.map((l) => todayLeadHtml(l, null, today, true)).join("")}</ul></section>`;
 }
 
 function todayProgressHtml(t, today) {
@@ -444,9 +467,11 @@ function renderToday() {
   }
   // A failed refresh keeps the last answer on screen, marked, never blanked.
   const t = state.today;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo" }).format(new Date());
+  const collectorStatus = $("#today-collector-status");
+  if (collectorStatus) collectorStatus.textContent = t.collector ? `collector: ${t.collector.status || "unknown"}` : "collector: no run yet";
   root.innerHTML = (err ? `<p class="today-stale">Could not refresh (${esc(err.message)}). Showing what loaded at ${esc(String(t.time || "").slice(11, 16) || "an earlier time")} UTC.</p>` : "") +
-    todayMoneyHtml(t) + todayLeadsHtml(t, today) + todayProgressHtml(t, today) + todayLinesHtml(t) + todayCollectorHtml(t);
+    todayMoneyHtml(t) + todayLeadsHtml(t, today) + todayReviewHtml(t, today) + todayProgressHtml(t, today) + todayLinesHtml(t) + todayCollectorHtml(t);
 }
 
 async function refreshToday() {
@@ -490,7 +515,7 @@ function todayTokenRefused(msg) {
 
 const findTodayLead = (id) => {
   const t = state.today || {};
-  return [...(Array.isArray(t.leads) ? t.leads : []), ...(Array.isArray(t.in_progress) ? t.in_progress : [])]
+  return [...(Array.isArray(t.leads) ? t.leads : []), ...(Array.isArray(t.in_progress) ? t.in_progress : []), ...(Array.isArray(t.needs_review) ? t.needs_review : [])]
     .find((l) => Number(l.id) === Number(id)) || null;
 };
 
@@ -594,6 +619,37 @@ const moneyRejections = (body) =>
 // required (the API refuses without it), the amount reads through the shared
 // parser, and the date is the day it arrived, sent as a plain date so the
 // month never shifts with the time zone.
+function openStudyEligibility(id) {
+  if (!state.token) { openAdminModal(TODAY_LOCKED_NOTE); return; }
+  const lead = findTodayLead(id);
+  if (!lead || lead.kind !== "study") return;
+  const f = showModal(`<h3>Confirm study eligibility</h3>
+    <p><b>${esc(lead.title)}</b></p>
+    <p class="muted">${leadTitleHtml({ ...lead, title: "Read the source requirements" })}. Confirm only after checking that Norway is eligible and you meet every participant requirement. The study may still reject a screener.</p>
+    <label><input id="m-eligible" type="checkbox" required> I checked the source and meet its location and participant requirements.</label>
+    <label>Suitability after checking (6–10)<input id="m-eligibility-fit" type="number" min="6" max="10" required value="${Math.max(6, Math.min(10, Number(lead.fit) || 6))}"></label>
+    <p class="muted">This adds the study to recommendations. It does not submit an application or record income.</p>
+    <div class="actions"><button class="btn ghost" value="cancel" formnovalidate type="submit">Cancel</button>
+      <button class="btn" id="m-confirm-eligibility" type="submit">Confirm eligibility</button></div>`);
+  f.addEventListener("submit", async (ev) => {
+    if (!(ev.submitter && ev.submitter.id === "m-confirm-eligibility")) return;
+    ev.preventDefault();
+    const fit = Number($("#m-eligibility-fit").value);
+    if (!$("#m-eligible").checked || !Number.isInteger(fit) || fit < 6 || fit > 10) { toast("Check the requirements and confirm a suitability score from 6 to 10 first."); return; }
+    const save = $("#m-confirm-eligibility");
+    save.disabled = true;
+    try {
+      await api(`/api/leads/${lead.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ eligibility: "confirmed", fit }) });
+      $("#modal").close();
+      toast("Eligibility confirmed. No application sent.");
+      await refreshToday();
+    } catch (e) {
+      if (e && e.status === 401) return todayTokenRefused();
+      toast(`Eligibility was not saved: ${e.message}`);
+    } finally { save.disabled = false; }
+  });
+}
+
 function openMoneyModal() {
   if (!state.token) { openAdminModal(TODAY_LOCKED_NOTE); return; }
   const now = new Date();
@@ -667,6 +723,7 @@ if (todayRoot) todayRoot.addEventListener("click", (ev) => {
   else if (act === "record") openMoneyModal();
   else if (act === "collect") collectLeadsNow(b);
   else if (act === "line") openDrawer(Number(b.dataset.id));
+  else if (act === "eligibility") openStudyEligibility(Number(b.dataset.id));
   else if (act === "lead") openLeadMove(Number(b.dataset.id), b.dataset.status, b);
 });
 
@@ -1763,7 +1820,7 @@ function renderRuns() {
       <td class="muted">${esc((r.error || "").slice(0, 80))}</td></tr>`).join("")
     : (state.apiFailures.includes("/api/runs")
       ? `<tr><td colspan="10" class="muted">Could not load the research log — see the banner above and retry.</td></tr>`
-      : `<tr><td colspan="10" class="muted">No agent runs yet — the first cron pass lands within 6h of deploy.</td></tr>`);
+      : `<tr><td colspan="10" class="muted">No research runs recorded. Idea research runs only when enabled.</td></tr>`);
 }
 
 // Review jump: the pill mirrors the backlog count, so clicking it (or

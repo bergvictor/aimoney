@@ -1,13 +1,13 @@
 // AIMoney Lab API — Pages Functions catch-all router (D1 backend).
-// Reads are public. Writes require `Authorization: Bearer <ADMIN_TOKEN>`.
+// Research reads are public. Money cockpit reads and every write require the admin token.
 
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "vary": "Authorization" },
   });
 
-import { clamp10, effectiveScore, tokensMatch, LEAD_KINDS, LEAD_STATUSES, LEAD_UPSERT_SQL, leadUpsertArgs, leadScore, normalizeLead, normalizeMoney, moneyTotals } from "../../worker/src/lib.js";
+import { clamp10, effectiveScore, tokensMatch, LEAD_KINDS, LEAD_STATUSES, LEAD_UPSERT_SQL, leadUpsertArgs, leadScore, leadHourly, leadEligibility, leadPayBasis, normalizeLead, normalizeMoney, moneyTotals } from "../../worker/src/lib.js";
 
 // release.json is deploy-static: its revision is fetched once per isolate and
 // reused by every later /api/health call (a failed fetch retries next call).
@@ -650,6 +650,7 @@ const LEAD_STATUS_SET = new Set(LEAD_STATUSES);
 const MAX_BATCH = 200;
 const RESEARCH_WORKER_DEFAULT = "https://aimoney-research.levitinvlad.workers.dev";
 const byScore = (a, b) => (b.score - a.score) || String(b.seen_at).localeCompare(String(a.seen_at));
+const rankedLead = (l) => ({ ...l, score: leadScore(l), eligibility: leadEligibility(l), pay_basis: leadPayBasis(l), hourly_estimate_usd: leadHourly(l).usd });
 
 function deniedPrivate(request, env) {
   const a = authed(request, env);
@@ -668,7 +669,7 @@ async function listLeads(env, url) {
   const rows = await env.DB.prepare(
     `SELECT * FROM leads ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY seen_at DESC, id DESC LIMIT 1000`
   ).bind(...args).all();
-  const leads = (rows.results || []).map((l) => ({ ...l, score: leadScore(l) })).sort(byScore).slice(0, limit);
+  const leads = (rows.results || []).map(rankedLead).sort(byScore).slice(0, limit);
   return json({ leads });
 }
 
@@ -692,7 +693,11 @@ async function patchLead(request, env, id) {
     return json({ error: "invalid status: " + String(b.status).slice(0, 40), field: "status" }, 400);
   }
   const status = b.status !== undefined ? b.status : cur.status;
-  const notes = b.notes !== undefined ? String(b.notes).slice(-4000) : cur.notes;
+  let notes = b.notes !== undefined ? String(b.notes).slice(-4000) : cur.notes;
+  if (b.eligibility !== undefined) {
+    if (!["confirmed", "unknown", "ineligible"].includes(b.eligibility)) return json({ error: "invalid eligibility", field: "eligibility" }, 400);
+    notes = (String(notes || "").replace(/\[eligibility:(?:confirmed|unknown|ineligible)\]/g, "").trim() + `\n[eligibility:${b.eligibility}]`).slice(-4000);
+  }
   const fit = b.fit !== undefined ? clamp10(b.fit, cur.fit) : cur.fit;
   await env.DB.prepare(
     "UPDATE leads SET status = ?, notes = ?, fit = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?"
@@ -713,17 +718,42 @@ async function postMoney(request, env) {
   if (!items.length) return json({ error: "send { events: [...] } with at least one money event" }, 400);
   if (items.length > MAX_BATCH) return json({ error: `at most ${MAX_BATCH} events per call` }, 400);
   const good = [];
+  const goodIndexes = [];
   const rejected = [];
   items.forEach((x, index) => {
     const r = normalizeMoney(x);
-    if (r.value) good.push(r.value); else rejected.push({ index, error: r.error });
+    if (r.value) { good.push(r.value); goodIndexes.push(index); } else rejected.push({ index, error: r.error });
   });
   let inserted = 0;
   if (good.length) {
-    const results = await env.DB.batch(good.map((e) => env.DB.prepare(
-      `INSERT OR IGNORE INTO money_events (occurred_at, source, line, kind, amount_cents, currency, evidence, external_id)
-       VALUES (?,?,?,?,?,?,?,?)`
-    ).bind(e.occurred_at, e.source, e.line, e.kind, e.amount_cents, e.currency, e.evidence, e.external_id)));
+    // A repeated provider id is idempotent only when its accounting fields
+    // agree. Refuse changed amounts instead of smiling while ignoring them.
+    const existing = await env.DB.batch(good.map((e) => env.DB.prepare(
+      `SELECT occurred_at, kind, amount_cents, currency, external_id FROM money_events
+       WHERE source = ? AND (external_id = ? OR (? = 1 AND occurred_at = ? AND kind = ? AND amount_cents = ? AND currency = ?))
+       ORDER BY id LIMIT 1`
+    ).bind(e.source, e.external_id, e.external_id === [e.occurred_at, e.kind, e.amount_cents, e.currency].join("|") ? 1 : 0, e.occurred_at, e.kind, e.amount_cents, e.currency)));
+    const accepted = [];
+    const seen = new Map();
+    for (let i = 0; i < good.length; i++) {
+      const e = good[i];
+      const key = JSON.stringify([e.source, e.external_id]);
+      const previous = ((existing[i] && existing[i].results) || [])[0] || seen.get(key);
+      if (previous && ["occurred_at", "kind", "amount_cents", "currency"].some((field) => previous[field] !== e[field])) {
+        rejected.push({ index: goodIndexes[i], error: "external_id already belongs to a different money event" });
+      } else {
+        // Recognize legacy evidence-based fallback ids without recounting a
+        // historical receipt after the key format changes.
+        if (previous && previous.external_id) e.external_id = previous.external_id;
+        accepted.push(e); seen.set(key, e);
+      }
+    }
+    good.length = 0;
+    good.push(...accepted);
+    const results = good.length ? await env.DB.batch(good.map((e) => env.DB.prepare(
+      `INSERT INTO money_events (occurred_at, source, line, kind, amount_cents, currency, evidence, external_id)
+       VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(source, external_id) DO NOTHING`
+    ).bind(e.occurred_at, e.source, e.line, e.kind, e.amount_cents, e.currency, e.evidence, e.external_id))) : [];
     for (const r of results || []) inserted += Number((r && r.meta && r.meta.changes) || 0);
   }
   return json({ inserted, duplicates: good.length - inserted, rejected }, rejected.length && !good.length ? 400 : 200);
@@ -740,13 +770,14 @@ async function todaySummary(env) {
     env.DB.prepare("SELECT started_at, finished_at, status, added, error FROM agent_runs WHERE agent = 'leads-v1' ORDER BY id DESC LIMIT 1"),
   ]);
   const events = (money && money.results) || [];
-  const open = ((leads && leads.results) || []).map((l) => ({ ...l, score: leadScore(l) }));
+  const open = ((leads && leads.results) || []).map(rankedLead);
   const lead_counts = {};
   for (const l of open) lead_counts[l.status] = (lead_counts[l.status] || 0) + 1;
   return json({
     money: moneyTotals(events),
     recent_money: events.slice(0, 8),
-    leads: open.filter((l) => l.status === "new").sort(byScore).slice(0, 15),
+    leads: open.filter((l) => l.status === "new" && l.eligibility.status === "confirmed").sort(byScore).slice(0, 15),
+    needs_review: open.filter((l) => l.status === "new" && l.eligibility.status !== "confirmed").sort(byScore).slice(0, 30),
     in_progress: open.filter((l) => l.status !== "new").sort(byScore),
     lead_counts,
     lines: (lines && lines.results) || [],

@@ -58,7 +58,7 @@ async function call(DB, path, { method = "GET", token, body, env = {} } = {}) {
   const request = new Request(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const parts = new URL(url).pathname.replace(/^\/api\//, "").split("/").filter(Boolean);
   const res = await onRequest({ request, env: { DB, ADMIN_TOKEN: "secret", ...env }, params: { path: parts } });
-  return { status: res.status, body: await res.json() };
+  return { status: res.status, headers: res.headers, body: await res.json() };
 }
 
 const lead = (over = {}) => ({ source: "github-bounty", kind: "bounty", title: "Fix parser", url: "https://github.com/a/b/issues/1", pay_text: "$500", fit: 7, ...over });
@@ -169,6 +169,7 @@ describe("today summary", () => {
       lead({ source: "respondent", kind: "study", title: "60 min interview", url: "https://app.respondent.io/p/1", pay_text: "$150 for 60 minutes", fit: 8 }),
       lead({ source: "doffin", kind: "consulting", title: "Power BI rammeavtale", url: "https://doffin.no/notices/1", pay_text: "", fit: 6 }),
     ] } });
+    await call(DB, "leads/2", { method: "PATCH", token: "secret", body: { eligibility: "confirmed" } });
     await call(DB, "leads/3", { method: "PATCH", token: "secret", body: { status: "applied" } });
     DB.sql.exec(`INSERT INTO opportunities (slug, title, status) VALUES ('csv-compare', 'CSV Compare', 'testing'), ('idea', 'Idea', 'backlog')`);
     DB.sql.exec(`INSERT INTO agent_runs (agent, trigger, status, added) VALUES ('leads-v1', 'cron', 'ok', 3)`);
@@ -201,5 +202,58 @@ describe("same-origin worker trigger", () => {
     globalThis.fetch = async () => { throw new Error("down"); };
     const r = await call(makeD1(), "run", { method: "POST", token: "secret" });
     assert.equal(r.status, 502);
+  });
+});
+
+describe("money cockpit integrity", () => {
+  it("keeps unverified expensive studies out of Today and allows an explicit human review", async () => {
+    const DB = makeD1();
+    await call(DB, "leads", { method: "POST", token: "secret", body: { leads: [
+      lead({ source: "userinterviews", kind: "study", title: "Unknown eligibility interview", pay_text: "$1000 for 60 minutes", fit: 8 }),
+      lead({ source: "mercor", kind: "labeling", title: "Norwegian expert", pay_text: "$60/hr", fit: 9 }),
+      lead({ source: "old", title: "Expired bounty", deadline: "2020-01-01" }),
+    ] } });
+    let r = await call(DB, "today", { token: "secret" });
+    assert.deepEqual(r.body.leads.map(l => l.source), ["mercor"]);
+    assert.equal(r.body.needs_review.length, 2);
+    assert.equal(r.body.leads[0].pay_basis, "stated_hourly");
+    assert.equal(r.headers.get("cache-control"), "no-store");
+    await call(DB, "leads/1", { method: "PATCH", token: "secret", body: { eligibility: "confirmed", fit: 8 } });
+    r = await call(DB, "today", { token: "secret" });
+    assert.equal(r.body.leads[0].source, "userinterviews");
+    await call(DB, "leads/1", { method: "PATCH", token: "secret", body: { eligibility: "ineligible" } });
+    r = await call(DB, "today", { token: "secret" });
+    assert.deepEqual(r.body.leads.map(l => l.source), ["mercor"]);
+  });
+  it("cannot count an edited receipt twice and rejects conflicting provider event ids", async () => {
+    const DB = makeD1();
+    const event = { source: "ls", external_id: "order:1", amount_cents: 79900, currency: "NOK", occurred_at: "2026-10-01", evidence: "Order 1" };
+    await call(DB, "money", { method: "POST", token: "secret", body: event });
+    const conflicting = await call(DB, "money", { method: "POST", token: "secret", body: { ...event, amount_cents: 199900 } });
+    assert.equal(conflicting.status, 400);
+    assert.match(conflicting.body.rejected[0].error, /different money event/);
+    const withoutId = { ...event, external_id: undefined, source: "manual" };
+    await call(DB, "money", { method: "POST", token: "secret", body: withoutId });
+    const repeat = await call(DB, "money", { method: "POST", token: "secret", body: { ...withoutId, evidence: "Same order, other receipt wording" } });
+    assert.equal(repeat.body.duplicates, 1);
+    assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM money_events").get().n, 2);
+    const sameBatch = await call(DB, "money", { method: "POST", token: "secret", body: { events: [
+      { ...event, external_id: "order:2" }, { ...event, external_id: "order:2", currency: "USD" },
+    ] } });
+    assert.equal(sameBatch.body.inserted, 1);
+    assert.equal(sameBatch.body.rejected.length, 1);
+  });
+});
+
+describe("legacy money receipts", () => {
+  it("recognizes an old evidence-derived fallback key without adding money again", async () => {
+    const DB = makeD1();
+    DB.sql.prepare("INSERT INTO money_events (source, occurred_at, kind, amount_cents, currency, evidence, external_id) VALUES (?,?,?,?,?,?,?)").run(
+      "mercor", "2026-08-19T00:00:00Z", "income", 149186, "USD", "Old payout receipt", "2026-08-19T00:00:00Z|149186|USD|Old payout receipt"
+    );
+    const r = await call(DB, "money", { method: "POST", token: "secret", body: { source: "mercor", amount_cents: 149186, occurred_at: "2026-08-19", evidence: "Payout receipt with clearer wording" } });
+    assert.equal(r.body.inserted, 0);
+    assert.equal(r.body.duplicates, 1);
+    assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM money_events").get().n, 1);
   });
 });

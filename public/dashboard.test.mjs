@@ -1241,7 +1241,7 @@ describe("one Start-here painter (audit 2026-09-20-round6 Task 2)", () => {
 describe("shipped-JS parse gate (audit 2026-09-20-round2 Task 1)", () => {
   const REPO = join(ROOT, "..");
   const checkParses = (abs) =>
-    spawnSync(process.execPath, ["--check", abs], { encoding: "utf8" });
+    spawnSync(process.execPath, ["--check", abs], { encoding: "utf8", windowsHide: true });
 
   it("every shipped JS file parses (node --check), not just contains markers", () => {
     const shipped = [
@@ -3585,7 +3585,7 @@ describe("dashboard fixes (money cockpit 2026-10-16)", () => {
     const end = js.indexOf("const usdWhole", start);
     assert.ok(start !== -1 && end > start, "app.js lost the lead-rate block");
     const leadHourlyEstimate = new Function(`${js.slice(start, end)}\nreturn leadHourlyEstimate;`)();
-    const shapes = [{}, { hourly_usd: 45 }, { pay_usd: 300 }, { pay_usd: 300, hours: 2 }, { hours: 3 }, { pay_usd: 1200, hourly_usd: 0, hours: 0 }, { pay_usd: 150, hours: 0.5 }];
+    const shapes = [{}, { pay_text: "$100,000 per year", pay_usd: 100000, hourly_usd: 50 }, { hourly_usd: 45 }, { pay_usd: 300 }, { pay_usd: 300, hours: 2 }, { hours: 3 }, { pay_usd: 1200, hourly_usd: 0, hours: 0 }, { pay_usd: 150, hours: 0.5 }];
     for (const kind of [...lib.LEAD_KINDS, "unknown"]) {
       for (const shape of shapes) {
         const lead = { kind, fit: 7, ...shape };
@@ -3595,5 +3595,76 @@ describe("dashboard fixes (money cockpit 2026-10-16)", () => {
         assert.equal(got.known, want.known, `${JSON.stringify(lead)} known`);
       }
     }
+  });
+});
+
+describe("Today eligibility review and pay provenance", () => {
+  const pendingStudy = () => ({ id: 31, source: "userinterviews", kind: "study", title: "Participant screening interview", url: "https://www.userinterviews.com/studies/31", pay_text: "$200 for 60 minutes", pay_usd: 200, hourly_usd: 200, hours: 1, fit: 5, fit_note: "Norway and participant requirements unverified", status: "new", notes: "", score: 0, eligibility: { status: "unknown", reason: "Study eligibility needs confirmation" }, pay_basis: "stated_duration" });
+  it("puts unknown studies in review without an Applied action, even in a stale recommendations payload", async () => {
+    const payload = todayFixture();
+    payload.leads.push(pendingStudy());
+    payload.needs_review = [pendingStudy()];
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, payload] } });
+    await app.settle();
+    const out = app.$("#today-root").innerHTML;
+    const recommended = out.slice(out.indexOf('aria-labelledby="today-leads-h"'), out.indexOf('aria-labelledby="today-review-h"'));
+    assert.ok(!recommended.includes("Participant screening interview"));
+    assert.ok(out.includes("Check before spending time") && out.includes("Study eligibility needs confirmation"));
+    assert.equal((out.match(/data-lead-id="31"/g) || []).length, 1, "review duplicates collapse");
+    assert.ok(out.includes('data-today-act="eligibility" data-id="31">Review eligibility</button>'));
+    assert.ok(!out.includes('data-id="31" data-status="applied"'));
+    assert.ok(out.includes("Rate from stated pay and duration"));
+  });
+  it("requires the checked source requirements and a valid fit before confirming eligibility", async () => {
+    const payload = todayFixture();
+    payload.needs_review = [pendingStudy()];
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, payload] } });
+    await app.settle();
+    clickToday(app, todayButton({ todayAct: "eligibility", id: "31" }));
+    assert.equal(app.$("#modal").open, true);
+    assert.ok(app.$("#modal-form").innerHTML.includes("Norway is eligible"));
+    assert.equal(fetched(app, "PATCH", "/api/leads/31").length, 0);
+    app.$("#m-eligibility-fit").value = "8";
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-confirm-eligibility" } });
+    await app.settle();
+    assert.equal(fetched(app, "PATCH", "/api/leads/31").length, 0, "an unchecked requirements box cannot confirm");
+    app.$("#m-eligible").checked = true;
+    app.$("#m-eligibility-fit").value = "5";
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-confirm-eligibility" } });
+    await app.settle();
+    assert.equal(fetched(app, "PATCH", "/api/leads/31").length, 0, "an unsuitable fit cannot confirm");
+    app.$("#m-eligibility-fit").value = "8";
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-confirm-eligibility" } });
+    await app.settle();
+    assert.deepEqual(fetched(app, "PATCH", "/api/leads/31").map(f => f.body), [{ eligibility: "confirmed", fit: 8 }]);
+    assert.equal(app.$("#modal").open, false);
+    assert.equal(fetched(app, "POST", "/api/money").length, 0);
+    assert.equal(app.$("#toast").textContent, "Eligibility confirmed. No application sent.");
+  });
+  it("shows collector status on Today while hiding the historical research badge and trigger", async () => {
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()] } });
+    await app.settle();
+    assert.equal(app.$("#agent-pill").classList.contains("hidden"), true);
+    assert.equal(app.$("#btn-run").classList.contains("hidden"), true);
+    assert.equal(app.$("#today-collector-status").textContent, "collector: ok");
+    app.tabs[3].click();
+    await app.settle();
+    assert.equal(app.$("#today-collector-status").classList.contains("hidden"), true);
+    assert.equal(app.$("#agent-pill").classList.contains("hidden"), false);
+    assert.ok(!app.$("#runs-body").innerHTML.includes("first cron pass lands within 6h"));
+  });
+});
+
+describe("lead rate currency and range disclosure", () => {
+  it("shows a conversion or range midpoint as an approximation beside the original pay", async () => {
+    const payload = todayFixture();
+    payload.leads[0] = { ...payload.leads[0], pay_text: "£45/hr", hourly_usd: 59, pay_basis: "stated_hourly" };
+    payload.leads.push({ ...payload.leads[0], id: 42, pay_text: "$40-60/hr", hourly_usd: 50 });
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, payload] } });
+    await app.settle();
+    const out = app.$("#today-root").innerHTML;
+    assert.ok(out.includes("£45/hr") && out.includes("≈ $59/h converted"));
+    assert.ok(out.includes("$40-60/hr") && out.includes("≈ $50/h midpoint"));
+    assert.ok(out.includes("not a promised rate"));
   });
 });

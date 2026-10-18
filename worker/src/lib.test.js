@@ -2,7 +2,7 @@
 // Run: npm test  (node --test, no framework)
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { clamp10, slugify, scoreOf, parseJsonLines, repairJson, effectiveScore, isUnreviewed, appendKeepNewest, UNREVIEWED_SCORE_CAP, tokensMatch, parseAmount, parsePay, leadHourly, leadScore, normalizeLead, normalizeMoney, moneyTotals } from "./lib.js";
+import { clamp10, slugify, scoreOf, parseJsonLines, repairJson, effectiveScore, isUnreviewed, appendKeepNewest, UNREVIEWED_SCORE_CAP, tokensMatch, parseAmount, parsePay, leadHourly, leadScore, leadEligibility, leadPayBasis, normalizeLead, normalizeMoney, moneyTotals } from "./lib.js";
 
 describe("scoreOf", () => {
   it("matches the documented formula", () => {
@@ -159,7 +159,7 @@ describe("leadHourly and leadScore", () => {
   });
   it("spreads a fixed pay over stated hours, else the kind's default hours", () => {
     assert.deepEqual(leadHourly({ kind: "study", pay_usd: 150, hours: 1 }), { usd: 150, known: true });
-    assert.deepEqual(leadHourly({ kind: "bounty", pay_usd: 500 }), { usd: 62.5, known: true });
+    assert.deepEqual(leadHourly({ kind: "bounty", pay_usd: 500 }), { usd: 62.5, known: false });
   });
   it("never lets a guess outrank a real number at the same fit", () => {
     const guess = leadScore({ kind: "labeling", fit: 7 });
@@ -199,7 +199,7 @@ describe("normalizeMoney", () => {
     const { value } = normalizeMoney({ source: "Mercor", amount_cents: 149186, occurred_at: "2026-08-19", evidence: "Mercor payout mail 19 Aug" });
     assert.equal(value.source, "mercor");
     assert.equal(value.occurred_at, "2026-08-19T00:00:00Z");
-    assert.equal(value.external_id, "2026-08-19T00:00:00Z|149186|USD|Mercor payout mail 19 Aug");
+    assert.equal(value.external_id, "2026-08-19T00:00:00Z|income|149186|USD");
   });
   it("refuses money without evidence, without a date, or with a bad amount", () => {
     assert.match(normalizeMoney({ source: "x", amount_cents: 5, occurred_at: "2026-10-01" }).error, /evidence/);
@@ -234,5 +234,55 @@ describe("moneyTotals", () => {
   });
   it("rolls the previous month across a year boundary", () => {
     assert.equal(moneyTotals([], new Date("2027-01-03T00:00:00Z")).previous_month, "2026-12");
+  });
+});
+
+describe("suitability and pay provenance", () => {
+  const study = { kind: "study", hourly_usd: 500, fit: 8, url: "https://example.com/study" };
+  it("does not rank an unverified high-paying study ahead of suitable paid work", () => {
+    assert.equal(leadScore(study), 0);
+    assert.equal(leadEligibility(study).status, "unknown");
+    assert.ok(leadScore({ kind: "labeling", hourly_usd: 60, fit: 9 }) > leadScore(study));
+  });
+  it("requires human confirmation and respects later eligibility revocation", () => {
+    assert.equal(leadEligibility({ ...study, notes: "[eligibility:confirmed]" }).status, "confirmed");
+    assert.equal(leadScore({ ...study, notes: "[eligibility:confirmed] [eligibility:ineligible]" }), 0);
+    assert.equal(leadEligibility({ ...study, fit: 2, notes: "[eligibility:confirmed]" }).status, "ineligible");
+  });
+  it("does not recommend passed deadlines and keeps today's Oslo deadline valid", () => {
+    const now = new Date("2026-10-17T23:00:00Z");
+    assert.equal(leadEligibility({ ...study, deadline: "2026-10-17", notes: "[eligibility:confirmed]" }, now).status, "ineligible");
+    assert.equal(leadEligibility({ ...study, deadline: "2026-10-18", notes: "[eligibility:confirmed]" }, now).status, "confirmed");
+  });
+  it("labels hourly rates derived with assumed hours as estimates", () => {
+    assert.equal(leadPayBasis({ kind: "bounty", pay_usd: 500 }), "estimated_duration");
+    assert.equal(leadPayBasis({ kind: "labeling", hourly_usd: 60 }), "stated_hourly");
+    assert.equal(leadPayBasis({ kind: "study", pay_usd: 100, hourly_usd: 100, hours: 1 }), "stated_duration");
+    assert.equal(leadPayBasis({ kind: "consulting", pay_usd: 50000 }), "estimated_rate");
+  });
+});
+
+describe("money validation cannot invent receipts", () => {
+  const event = { source: "ls", amount_cents: 7900, occurred_at: "2026-10-01", evidence: "Order 1" };
+  it("rejects unknown kinds, negative income, booleans, malformed currencies and impossible dates", () => {
+    for (const over of [{ kind: "pending" }, { amount_cents: -7900 }, { amount_cents: true }, { currency: "USDD" }, { occurred_at: "2026-02-30" }, { occurred_at: "October 1 2026" }]) {
+      assert.ok(normalizeMoney({ ...event, ...over }).error, JSON.stringify(over));
+    }
+  });
+  it("rejects money that has not occurred yet", () => {
+    assert.match(normalizeMoney({ ...event, occurred_at: "2026-11-01" }, new Date("2026-10-18T10:00:00Z")).error, /future/);
+  });
+  it("deduplicates evidence wording changes while separating refunds", () => {
+    assert.equal(normalizeMoney(event).value.external_id, normalizeMoney({ ...event, evidence: "Receipt for order 1" }).value.external_id);
+    assert.notEqual(normalizeMoney(event).value.external_id, normalizeMoney({ ...event, kind: "refund" }).value.external_id);
+  });
+});
+
+describe("annual pay estimate", () => {
+  it("never treats annual total or annual-derived hourly value as stated hourly pay", () => {
+    const role = { kind: "labeling", pay_text: "$100,000 per year", pay_usd: 100000, hourly_usd: 50, fit: 8 };
+    assert.deepEqual(leadHourly(role), { usd: 50, known: false });
+    assert.equal(leadPayBasis(role), "estimated_annual_hours");
+    assert.equal(leadScore(role), 20);
   });
 });
