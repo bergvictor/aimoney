@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import worker from "./index.js";
 import {
-  CRON_GROUPS, LEAD_SOURCES, MAX_PER_SOURCE, collectLeads, cronSources, leadFit, parseAlignerr, parseAlignerrDetail, parseFinn,
+  CRON_GROUPS, LEAD_SOURCES, MAX_PER_SOURCE, OTHER_PROFESSION_ALLOW, OTHER_PROFESSION_TERMS, OWN_WORK_TERMS,
+  collectLeads, cronSources, isOtherProfession, leadFit, parseAlignerr, parseAlignerrDetail, parseFinn,
   parseGithubBounty, parseGithubSearch, parseKonsAssignment, parseKonsSitemap, parseMercor, parseUserInterviews,
 } from "./leads.js";
 
@@ -556,6 +557,31 @@ describe("collectLeads", () => {
     assert.match(lastRun(DB).error, /^mercor:ok:\d+ kons:skipped seen:mercor=8,kons=0$/);
   });
 
+  it("expires old leads from sources outside LEAD_SOURCES even when all collectors fail, while keeping fresh, applied and failed-collector leads", async () => {
+    const DB = makeD1();
+    const old = "strftime('%Y-%m-%dT%H:%M:%SZ','now','-20 days')";
+    const recent = "strftime('%Y-%m-%dT%H:%M:%SZ','now','-3 days')";
+    DB.sql.exec(`INSERT INTO leads (source, external_id, title, status, seen_at, deadline) VALUES
+      ('dataannotation', 'da-old', 'Old unseen push lead', 'new', ${old}, ''),
+      ('braintrust', 'bt-deadline', 'Past deadline push lead', 'new', ${recent}, '2026-10-15'),
+      ('demand-watch', 'dw-fresh', 'Fresh push lead', 'new', ${recent}, '2026-10-20'),
+      ('brainville', 'bv-applied', 'Applied old push lead', 'applied', ${old}, ''),
+      ('mercor', 'list_failed_old', 'Old Mercor lead', 'new', ${old}, ''),
+      ('github-bounty', 'gh-failed-old', 'Old GitHub lead', 'new', ${old}, '')`);
+    const r = await withFetch([["https://aws.api.mercor.com/", 503], ["https://api.github.com/", 503]], () =>
+      collectLeads({ DB }, "cron", ["mercor", "github"], { now: NOW }));
+    assert.equal(r.status, "error");
+    assert.equal(r.expired, 2);
+    const status = Object.fromEntries(rows(DB, "SELECT external_id, status FROM leads").map((l) => [l.external_id, l.status]));
+    assert.equal(status["da-old"], "expired", "unseen uncollected lead must expire");
+    assert.equal(status["bt-deadline"], "expired", "past-deadline uncollected lead must expire");
+    assert.equal(status["dw-fresh"], "new", "fresh uncollected lead must stay new");
+    assert.equal(status["bv-applied"], "applied", "applied uncollected lead must never expire");
+    assert.equal(status.list_failed_old, "new", "failed collector lead must stay new");
+    assert.equal(status["gh-failed-old"], "new", "failed github-bounty lead must stay new");
+    assert.ok(lastRun(DB).error.includes("expired:2"), `run log must count expired uncollected leads: ${lastRun(DB).error}`);
+  });
+
   it("finishes in error when every source fails, and throws only when no run row can open", async () => {
     const DB = makeD1();
     const r = await withFetch([["https://aws.api.mercor.com/", 500]], () => collectLeads({ DB }, "cron", ["mercor"], { now: NOW }));
@@ -693,5 +719,109 @@ describe("scheduled() routing by cron", () => {
     const manifest = JSON.parse(readFileSync(join(ROOT, "deploy/worker-delivery.json"), "utf8"));
     assert.deepEqual(manifest.cloudflare.crons, crons);
     assert.ok(manifest.build.archive_paths.includes("worker/src/leads.js"), "the delivery archive must carry leads.js");
+  });
+});
+
+describe("other-profession filter and parity with scripts/push_cockpit.py", () => {
+  const parsePyTuple = (src, name) => {
+    const start = src.indexOf(`${name} = (`);
+    assert.ok(start !== -1, `push_cockpit.py lost ${name}`);
+    const end = src.indexOf("\n)", start);
+    assert.ok(end !== -1, `push_cockpit.py unclosed ${name}`);
+    return [...src.slice(start, end).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  };
+
+  it("keeps OWN_WORK_TERMS, OTHER_PROFESSION_TERMS and OTHER_PROFESSION_ALLOW identical to scripts/push_cockpit.py", () => {
+    const py = readFileSync(join(ROOT, "scripts/push_cockpit.py"), "utf8");
+    assert.deepEqual(OWN_WORK_TERMS, parsePyTuple(py, "OWN_WORK_TERMS"));
+    assert.deepEqual(OTHER_PROFESSION_ALLOW, parsePyTuple(py, "OTHER_PROFESSION_ALLOW"));
+    assert.deepEqual(OTHER_PROFESSION_TERMS, parsePyTuple(py, "OTHER_PROFESSION_TERMS"));
+  });
+
+  const MUST_GO = [
+    "Dermatologist - AI Training",
+    "Mental Health Clinicians - AI Evaluation",
+    "Digital IC Design Engineer, RTL & Verification for AI Training",
+    "Crash Testing Engineer – OpenCourant— AI Training (Remote, Freelance)",
+    "3D Product Visualization Artist – Blender + CAD - AI Training",
+    "Architectural & Interior Visualization Specialist - AI Training",
+    "CFD Simulation & Meshing Expert – AI Training & Evaluation",
+    "Editorial, Deck & Document Designer - AI Training",
+    "QuickBooks Accounting Expert - AI Evaluation",
+    "COBOL & Java Migration Expert – AI Training",
+    "Small-Business Bookkeeper: AI Agent Evaluation",
+    "Small-Business Marketer: AI Agent Evaluation",
+    "Salon Front-Desk or Salon Manager: AI Agent Evaluation",
+    "Music Production Expert - Norwegian",
+    "Music Production Expert - Russian",
+    "Australian English Linguistic Expert",
+    "AI Software Development Intern, Internship-to-Hire (Remote, Iowa-Based)",
+    "Curriculum Developer",
+    "Software Engineer Intern",
+    "Python Developer Apprentice",
+  ];
+
+  const MUST_STAY = [
+    "Applied Engineer, Evaluations Role",
+    "Environment Engineer: AI Agent Evaluation",
+    "Task and Run Engineer: AI Agent Evaluation",
+    "Quality Lead: AI Agent Evaluation",
+    "Reviewer: AI Agent Evaluation",
+    "Legacy Codebase Migration Expert",
+    "Open Source Maintainer / Core Contributor – Software Engineer",
+    "Senior Product Evaluation Panelist – Enterprise/B2B Software (Pilot)",
+    "Application Users - Linux Ubuntu 24.04 Expert - Professionals",
+    "Russian Linguistic Expert",
+    "Software Engineer – AI Code Evaluation (Part time)",
+    "Principal Coding Annotator / LLM Evaluation Engineer",
+    "Senior Software Engineer - Python / TypeScript",
+    "Data & Analytics Engineer",
+    "Norwegian Specialist",
+    "Data Scientist",
+    "Cocient | Software Engineers, Data Scientists, and experts in finance, medicine, law, science and engineering",
+    "Software Engineer, Legal Tech",
+    "Data Scientist – Clinical Trials",
+    "Python Developer, Real Estate Data",
+    "Backend Engineer, Automotive Platform",
+    "Full-stack utvikler, helse og medisin (medical)",
+  ];
+
+  it("caps every must-go title to fit <= 3 (and non-credential trades to fit 3 with 'Needs another profession.')", () => {
+    for (const title of MUST_GO) {
+      assert.equal(isOtherProfession(title), true, `isOtherProfession must match: ${title}`);
+      const res = leadFit({ kind: "labeling", text: title, role: title, remote: true });
+      assert.ok(res.fit <= 3, `${title} got fit ${res.fit} (${res.fit_note})`);
+      if (!/clinician|accounting/i.test(title)) {
+        assert.deepEqual(res, { fit: 3, fit_note: "Needs another profession." }, title);
+      }
+    }
+  });
+
+  it("keeps every must-stay title untouched and allows software/data/solution architect", () => {
+    for (const title of MUST_STAY) {
+      assert.equal(isOtherProfession(title), false, `must-stay title falsely rejected: ${title}`);
+    }
+    assert.equal(leadFit({ kind: "labeling", text: "Applied Engineer, Evaluations Role", remote: true }).fit, 8);
+    assert.equal(leadFit({ kind: "labeling", text: "Environment Engineer: AI Agent Evaluation", remote: true }).fit, 7);
+    assert.equal(leadFit({ kind: "labeling", text: "Russian Linguistic Expert", remote: true }).fit, 9);
+    assert.equal(leadFit({ kind: "labeling", text: "Norwegian Specialist", remote: true }).fit, 9);
+    assert.equal(leadFit({ kind: "labeling", text: "Principal Coding Annotator / LLM Evaluation Engineer", remote: true }).fit, 9);
+    assert.equal(leadFit({ kind: "labeling", text: "Senior Software Engineer - Python / TypeScript", remote: true }).fit, 9);
+    assert.equal(leadFit({ kind: "labeling", text: "Data & Analytics Engineer", remote: true }).fit, 7);
+    for (const okTitle of ["Software Architect - AI Evaluation", "Data Architect", "Solution Architect", "Data Warehouse Engineer"]) {
+      assert.equal(isOtherProfession(okTitle), false, `${okTitle} is not a building trade`);
+    }
+    for (const otherTrade of [
+      "Licensed Architect - AI Training",
+      "High School Teacher - AI Evaluation",
+      "Executive Chef - AI Training",
+      "Licensed Plumber - AI Evaluation",
+      "Real Estate Broker - AI Training",
+      "Social Worker - AI Evaluation",
+      "Account Executive - AI Agent Evaluation",
+    ]) {
+      assert.equal(isOtherProfession(otherTrade), true, `${otherTrade} must be filtered`);
+      assert.deepEqual(leadFit({ kind: "labeling", text: otherTrade, role: otherTrade, remote: true }), { fit: 3, fit_note: "Needs another profession." }, otherTrade);
+    }
   });
 });

@@ -25,6 +25,9 @@ const state = {
   apiFailures: [],
   token: storageGet("aimoney_admin") || "",
   today: null, todayError: null,
+  opportunitiesLoaded: false,
+  topBrief: null,
+  products: null, productsError: false, productsLoaded: false,
 };
 
 let metaLoaded = false; // /api/meta is deploy-static: fetch once per boot, reuse state.meta
@@ -190,19 +193,35 @@ const meter = (v) => {
 const statusPill = (s) => `<span class="pill st-${esc(s)}">${esc(s)}</span>`;
 
 /* ---- tabs (deep-linkable via ?tab=today|priority|experiments|research) ---- */
-// Today is the default: money received and paid work to pick up come first.
+// Start (data-tab="today") is the default: public plan, live sites and archive
+// for everyone; money and open jobs above them when signed in.
 const TAB_NAMES = ["today", "priority", "experiments", "research"];
+let activeTabName = "today";
+function updateCollectorPill() {
+  const collectorPill = $("#today-collector-status");
+  if (!collectorPill) return;
+  const show = activeTabName === "today" && Boolean(state.token) && Boolean(state.today) && !(state.todayError && state.todayError.auth);
+  collectorPill.classList.toggle("hidden", !show);
+  if (show) {
+    const c = state.today.collector;
+    collectorPill.textContent = c ? `job search: ${c.status || "unknown"}` : "job search: no run yet";
+  }
+}
+function syncAdminButton() {
+  const btn = $("#btn-admin");
+  if (btn) btn.textContent = state.token ? "Signed in" : "Sign in";
+}
 function activateTab(name, push) {
   if (!TAB_NAMES.includes(name)) return;
+  activeTabName = name;
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
   for (const n of TAB_NAMES) $(`#tab-${n}`).classList.toggle("hidden", n !== name);
-  // The masthead formula explains opportunity scores; Today ranks leads by
+  // The masthead formula explains opportunity scores; Start ranks jobs by
   // its own score, explained in place.
   const formula = $(".formula");
   if (formula) formula.classList.toggle("hidden", name === "today");
   for (const selector of ["#agent-pill", "#btn-run"]) { const el = $(selector); if (el) el.classList.toggle("hidden", name === "today"); }
-  const collectorPill = $("#today-collector-status");
-  if (collectorPill) collectorPill.classList.toggle("hidden", name !== "today");
+  updateCollectorPill();
   if (push) {
     const url = new URL(location.href);
     url.searchParams.set("tab", name);
@@ -222,15 +241,18 @@ document.querySelectorAll(".tab").forEach((tab) => {
 });
 activateTab(new URLSearchParams(location.search).get("tab") || "today", false);
 
-/* ---- today: money received + paid work to pick up (private) ---- */
-// The default tab. Money and leads are Victor's own business, so /api/today
-// needs the admin token even to read, and nothing from it goes into browser
-// storage (the last-good cache keeps public surfaces only). Only amounts
-// backed by a receipt count; leads rank by the API's score.
-const TODAY_LOCKED_NOTE = "Enter the admin token to see your money and leads.";
-const TODAY_REFUSED_NOTE = "The saved token was refused (401). Enter the admin token again.";
+/* ---- start tab: public plan, live sites, archive + private money/jobs ---- */
+// The default tab shows the public plan, online sites, and paused/stopped ideas
+// without sign-in. Money and jobs belong to the owner, so /api/today needs the
+// admin token even to read, and nothing private enters browser storage.
+const TODAY_LOCKED_NOTE = "Enter the admin token to see your money and open jobs.";
+const TODAY_REFUSED_NOTE = "The saved token no longer works. Enter the admin token again.";
 const TODAY_COLLECT_REFRESH_MS = 10000; // the collector runs in the worker's waitUntil
 let todaySeq = 0; // a slow answer never paints over a newer one (token change, double tap)
+let scrollTopAfterSignIn = false;
+let topBriefSeq = 0;
+let topBriefFetchedId = null;
+let productsSeq = 0;
 
 // API pay_basis and hourly_estimate_usd retain source/estimate provenance.
 // Older responses use the same cautious fallback as the shared library.
@@ -252,6 +274,107 @@ const leadHourlyEstimate = (l) => {
 };
 
 const usdWhole = (n) => `$${groupThousands(Math.round(Number(n) || 0), ",")}`;
+
+// Plain https addresses become links with the host name as text;
+// everything else is escaped so untrusted text never becomes markup.
+function linkifyText(text) {
+  const s = String(text ?? "");
+  const re = /https:\/\/[^\s<>"'`]+/gi;
+  let out = "";
+  let last = 0;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    out += esc(s.slice(last, m.index));
+    let raw = m[0];
+    let tail = "";
+    while (raw.length > 8 && /[.,;:!?)\]}]$/.test(raw)) {
+      const ch = raw.slice(-1);
+      if (ch === ")" && (raw.match(/\(/g) || []).length >= (raw.match(/\)/g) || []).length) break;
+      tail = ch + tail;
+      raw = raw.slice(0, -1);
+    }
+    let href = safeUrl(raw);
+    let host = "";
+    if (href) {
+      try {
+        const u = new URL(href);
+        if (u.protocol === "https:" && u.hostname) host = u.hostname;
+        else href = "";
+      } catch { href = ""; }
+    }
+    out += href && host
+      ? `<a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(host)}</a>${esc(tail)}`
+      : esc(m[0]);
+    last = m.index + m[0].length;
+  }
+  return out + esc(s.slice(last));
+}
+
+function monthlyRangeText(lo, hi) {
+  const whole = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  };
+  const a = whole(lo);
+  const b = whole(hi);
+  if (!a && !b) return "";
+  if (!a && b) return `up to ${usdWhole(b)} a month`;
+  if (a && !b) return `from ${usdWhole(a)} a month`;
+  if (a === b) return `${usdWhole(a)} a month`;
+  return `${usdWhole(a)} to ${usdWhole(b)} a month`;
+}
+
+function parseStepsList(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return [];
+  let lines = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (lines.length === 1 && /(?:^|\s)2\.\s/.test(lines[0])) {
+    lines = lines[0].split(/\s+(?=\d+\.\s)/).map((s) => s.trim()).filter(Boolean);
+  }
+  return lines.map((s) => s.replace(/^(?:\d+[.)]\s*|[-*•]\s*)/, "").trim()).filter(Boolean);
+}
+
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function shortDay(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ""));
+  if (!m) return "";
+  const mon = SHORT_MONTHS[Number(m[2]) - 1];
+  const day = Number(m[3]);
+  return mon && day ? `${day} ${mon}` : "";
+}
+function shortDayTime(iso) {
+  const s = String(iso || "");
+  const day = shortDay(s);
+  const time = /(?:T|\s)(\d{2}:\d{2})/.exec(s);
+  if (day && time) return `${day} ${time[1]}`;
+  return day || "";
+}
+const isSourceOld = (iso, now = Date.now()) => {
+  const ms = Date.parse(String(iso || ""));
+  return Number.isFinite(ms) && (now - ms) > 14 * 86400000;
+};
+function checkedAgoText(iso, now = Date.now()) {
+  const ms = Date.parse(String(iso || ""));
+  if (!Number.isFinite(ms)) return "";
+  const mins = Math.max(0, Math.floor((now - ms) / 60000));
+  if (mins < 1) return "Checked just now";
+  if (mins === 1) return "Checked 1 minute ago";
+  if (mins < 60) return `Checked ${mins} minutes ago`;
+  const hrs = Math.floor(mins / 60);
+  return hrs === 1 ? "Checked 1 hour ago" : `Checked ${hrs} hours ago`;
+}
+function planSourcesList(raw) {
+  return briefList(raw).map((s) => {
+    if (typeof s !== "object") return linkifyText(s);
+    const href = safeUrl(s.url);
+    if (href) {
+      let fallback = href;
+      try { fallback = new URL(href).hostname || href; } catch { /* keep href */ }
+      return `<a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(s.title || fallback)}</a>`;
+    }
+    return s.title ? esc(s.title) : "";
+  }).filter(Boolean);
+}
 const leadPayHtml = (l) => {
   if (l.pay_text) return esc(l.pay_text);
   const bits = [];
@@ -378,12 +501,12 @@ function todayLeadsHtml(t, today) {
   const countLine = ["new", "applied", "doing"].filter((s) => Number(counts[s]) > 0).map((s) => `${Number(counts[s])} ${s}`).join(" · ");
   return `
     <section class="today-block" aria-labelledby="today-leads-h">
-      <div class="today-head"><h2 id="today-leads-h">Paid work to pick up</h2>${countLine ? `<span class="muted mono">${countLine}</span>` : ""}</div>
-      <p class="muted today-lede">Best first. Score is the estimated $ per hour times fit/10, and assumed hours or unstated rates count at half weight. Study eligibility must be confirmed first.</p>
+      <div class="today-head"><h2 id="today-leads-h">Open paid work</h2>${countLine ? `<span class="muted mono">${countLine}</span>` : ""}</div>
+      <p class="muted today-lede">Best first. The score is the pay per hour times how well the work fits. Unclear pay counts half.</p>
       ${leads.length
         ? `<ul class="lead-list">${leads.map((l, i) => todayLeadHtml(l, i + 1, today)).join("")}</ul>` +
           (Number(counts.new) > leads.length ? `<p class="muted">Showing the top ${leads.length} of ${Number(counts.new)} new leads.</p>` : "")
-        : `<p class="muted">No new paid work right now. The collector adds leads when it runs, or collect now below.</p>`}
+        : `<p class="muted">No new paid work right now. Job search adds listings when it runs, or search below.</p>`}
     </section>`;
 }
 
@@ -393,7 +516,7 @@ function todayReviewHtml(t, today) {
   if (!rows.length) return "";
   return `<section class="today-block" aria-labelledby="today-review-h">
     <div class="today-head"><h2 id="today-review-h">Check before spending time</h2></div>
-    <p class="muted">These leads are excluded from recommendations. Check country and participant requirements, deadline and payment method at the source.</p>
+    <p class="muted">Not recommended yet. Look up the country rule, the deadline and how they pay before you spend time.</p>
     <ul class="lead-list">${rows.map((l) => todayLeadHtml(l, null, today, true)).join("")}</ul></section>`;
 }
 
@@ -409,69 +532,312 @@ function todayProgressHtml(t, today) {
     </section>`;
 }
 
-function todayLinesHtml(t) {
-  const lines = Array.isArray(t.lines) ? t.lines : [];
+const todaySignInHtml = (refused) =>
+  `<div class="today-signin"><span>${esc(refused
+    ? "The saved token no longer works. Sign in again to see your money and open jobs."
+    : "Your money and open jobs are private.")}</span>` +
+  `<button class="btn small ghost" type="button" data-today-act="admin">Sign in</button></div>`;
+
+function todayFirstPlanHtml() {
+  const head = `<div class="today-head"><h2 id="today-first-h">Do this first</h2></div>`;
+  if (!state.opportunitiesLoaded) {
+    return `<section class="today-block" aria-labelledby="today-first-h">${head}<p class="muted">Loading the plan...</p></section>`;
+  }
+  const top = topOpportunity(state.opportunities);
+  if (!top) {
+    const msg = (state.apiFailures || []).includes("/api/opportunities")
+      ? "Could not load the plan right now."
+      : "No active plan right now.";
+    return `<section class="today-block" aria-labelledby="today-first-h">${head}<p class="muted">${esc(msg)}</p></section>`;
+  }
+  const fullBrief = state.topBrief && Number(state.topBrief.id) === Number(top.id) ? state.topBrief.brief : null;
+  const range = monthlyRangeText(top.est_monthly_low, top.est_monthly_high);
+  const capital = String(top.capital_needed || "").trim();
+  const time = String(top.time_to_first_dollar || "").trim();
+  const facts = [
+    range ? `<li>${esc(range)}</li>` : "",
+    capital ? `<li>Cost to start: ${esc(capital)}</li>` : "",
+    time ? `<li>First money: ${esc(time)}</li>` : "",
+  ].filter(Boolean);
+  const steps = parseStepsList((fullBrief && fullBrief.first_steps) || top.brief_first_steps || "");
+  const summary = String((fullBrief && fullBrief.summary) || top.brief_summary || "").trim();
+  const risks = String((fullBrief && fullBrief.risks) || "").trim();
+  const sources = fullBrief ? planSourcesList(fullBrief.sources_json) : [];
   return `
-    <section class="today-block" aria-labelledby="today-lines-h">
-      <div class="today-head"><h2 id="today-lines-h">Product lines</h2></div>
-      ${lines.length
-        ? `<ul class="line-list">${lines.map((l) => {
-          const next = firstStepsFirstLine({ first_steps: l.next_step });
-          return `<li><button class="link-btn" type="button" data-today-act="line" data-id="${Number(l.id)}">${esc(l.title)}</button> ${statusPill(l.status)}
-            <div class="muted">${next ? `Next: ${esc(next)}` : "No next step written yet."}</div></li>`;
-        }).join("")}</ul>`
-        : `<p class="muted">No product line is testing or scaling yet.</p>`}
+    <section class="today-block" aria-labelledby="today-first-h">
+      ${head}
+      <h3 class="plan-title">${esc(top.title)}</h3>
+      ${top.one_liner ? `<p class="plan-one-liner muted">${linkifyText(top.one_liner)}</p>` : ""}
+      ${facts.length ? `<ul class="plan-facts muted">${facts.join("")}</ul>` : ""}
+      ${steps.length ? `<ol class="plan-steps">${steps.map((s) => `<li>${linkifyText(s)}</li>`).join("")}</ol>` : ""}
+      ${summary ? `<h3>Why this one</h3><p class="plan-prose">${linkifyText(summary)}</p>` : ""}
+      ${risks ? `<h3>Know this</h3><p class="plan-prose">${linkifyText(risks)}</p>` : ""}
+      ${sources.length ? `<h3>Sources</h3><ul class="plan-sources">${sources.map((s) => `<li>${s}</li>`).join("")}</ul>` : ""}
+      <p class="plan-actions"><button class="btn small" type="button" data-today-act="line" data-id="${Number(top.id)}">Open the full plan</button></p>
     </section>`;
+}
+
+function todayNextIdeasHtml() {
+  const top = topOpportunity(state.opportunities);
+  if (!top) return "";
+  const next = (state.opportunities || [])
+    .filter((o) => o && o.status !== "killed" && o.status !== "paused" && Number(o.id) !== Number(top.id))
+    .sort((a, b) => (b.score || 0) - (a.score || 0))
+    .slice(0, 6);
+  if (!next.length) return "";
+  return `
+    <section class="today-block" aria-labelledby="today-next-h">
+      <div class="today-head"><h2 id="today-next-h">Then, in this order</h2></div>
+      <ol class="line-list next-list">${next.map((o) => {
+        const range = monthlyRangeText(o.est_monthly_low, o.est_monthly_high);
+        const step = parseStepsList(o.brief_first_steps)[0] || "";
+        return `<li>
+          <div class="next-head"><button class="link-btn" type="button" data-today-act="line" data-id="${Number(o.id)}">${esc(o.title)}</button>${range ? ` <span class="muted mono">${esc(range)}</span>` : ""}</div>
+          ${o.one_liner ? `<div class="muted">${linkifyText(o.one_liner)}</div>` : ""}
+          ${step ? `<div class="muted">First step: ${linkifyText(step)}</div>` : ""}
+        </li>`;
+      }).join("")}</ol>
+    </section>`;
+}
+
+const PRODUCT_STATE_LABEL = {
+  up: ["Up", "st-scaling"],
+  down: ["Not answering", "st-killed"],
+  unknown: ["Not checked", "st-paused"],
+};
+function todayProductItemHtml(p, apify) {
+  const href = safeUrl(p && p.url);
+  const name = href
+    ? `<a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(p.name)}</a>`
+    : esc(p && p.name);
+  const [label, cls] = PRODUCT_STATE_LABEL[p && p.state] || PRODUCT_STATE_LABEL.unknown;
+  const hasApify = p && p.id === "apify" && apify && typeof apify.tools === "number" && Number.isFinite(apify.tools)
+    && typeof apify.tools_used_30d === "number" && Number.isFinite(apify.tools_used_30d);
+  return `<li>
+    <div class="product-row"><b>${name}</b> <span class="pill ${cls}">${label}</span></div>
+    ${p && p.text ? `<div class="muted">${esc(p.text)}</div>` : ""}
+    ${hasApify ? `<div class="muted">${Number(apify.tools)} tools, ${Number(apify.tools_used_30d)} of them used in the last 30 days</div>` : ""}
+  </li>`;
+}
+function todayProductsHtml() {
+  const head = `<div class="today-head"><h2 id="today-products-h">What is online</h2></div>`;
+  if (!state.productsLoaded) {
+    return `<section class="today-block" aria-labelledby="today-products-h">${head}<p class="muted">Checking the sites...</p></section>`;
+  }
+  if (state.productsError || !state.products) {
+    return `<section class="today-block" aria-labelledby="today-products-h">${head}<p class="muted">Could not check the sites right now.</p></section>`;
+  }
+  const list = Array.isArray(state.products.products) ? state.products.products : [];
+  const earn = list.filter((p) => p && p.group === "earn");
+  const demos = list.filter((p) => p && p.group === "demo");
+  const apify = state.products.apify;
+  const checked = checkedAgoText(state.products.checked_at);
+  return `
+    <section class="today-block" aria-labelledby="today-products-h">
+      ${head}
+      ${earn.length ? `<h3>Can earn money</h3><ul class="line-list product-list">${earn.map((p) => todayProductItemHtml(p, apify)).join("")}</ul>` : ""}
+      ${demos.length ? `<h3>Demos</h3><ul class="line-list product-list">${demos.map((p) => todayProductItemHtml(p, apify)).join("")}</ul>` : ""}
+      ${checked ? `<p class="muted product-checked">${esc(checked)}</p>` : ""}
+    </section>`;
+}
+
+function todayArchiveItemHtml(o) {
+  const reason = String(o.brief_summary || "").trim() || String(o.one_liner || "").trim();
+  return `<li>
+    <button class="link-btn" type="button" data-today-act="line" data-id="${Number(o.id)}">${esc(o.title)}</button>
+    ${reason ? `<div class="muted">${linkifyText(reason)}</div>` : ""}
+  </li>`;
+}
+function todayArchiveGroupHtml(status, heading, id, openGroups) {
+  const items = (state.opportunities || [])
+    .filter((o) => o && o.status === status)
+    .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+  if (!items.length) return "";
+  const head = items.slice(0, 5);
+  const rest = items.slice(5);
+  const isOpen = openGroups && openGroups.has(status);
+  return `
+    <section class="today-block" aria-labelledby="${id}">
+      <div class="today-head"><h2 id="${id}">${heading}</h2></div>
+      <ul class="line-list">${head.map(todayArchiveItemHtml).join("")}</ul>
+      ${rest.length ? `<details class="archive-more" data-archive-group="${status}"${isOpen ? " open" : ""}>
+        <summary class="archive-toggle">Show all ${items.length}</summary>
+        <ul class="line-list">${rest.map(todayArchiveItemHtml).join("")}</ul>
+      </details>` : ""}
+    </section>`;
+}
+function todayArchiveHtml(openGroups) {
+  return todayArchiveGroupHtml("paused", "On hold", "today-paused-h", openGroups) +
+    todayArchiveGroupHtml("killed", "Tried and stopped", "today-killed-h", openGroups);
 }
 
 function todayCollectorHtml(t) {
   const c = t && t.collector;
-  let line = "The lead collector has not run yet.";
+  let line = "Job search has not run yet.";
+  let detailsHtml = "";
   if (c && typeof c === "object") {
-    const when = String(c.finished_at || c.started_at || "").slice(0, 16).replace("T", " ");
-    line = `Last run ${esc(when || "at an unknown time")} · ${esc(c.status || "unknown")} · +${Number(c.added) || 0} leads` +
-      (isStaleRunning(c) ? ` <span class="pill st-paused" title="Running past the 30-min reaper window, likely stranded">stale?</span>` : "") +
-      (c.error ? ` · <span class="lead-error">${esc(String(c.error).slice(0, 160))}</span>` : "");
+    const when = shortDayTime(c.finished_at || c.started_at);
+    const added = Number(c.added) || 0;
+    const jobsText = added === 1 ? "1 new job" : added > 1 ? `${added} new jobs` : "no new jobs";
+    const ok = c.status === "ok";
+    line = `Last run ${esc(when || "at an unknown time")}, ${jobsText}.` +
+      (ok ? "" : " Some sources did not answer.");
+    if (!ok) {
+      const raw = String(c.error || c.status || "").trim();
+      if (raw) {
+        detailsHtml = `<details class="job-details"><summary>Details</summary><p class="muted mono">${esc(raw)}</p></details>`;
+      }
+    }
   }
+  const sources = Array.isArray(t && t.sources) ? t.sources : [];
+  const sourcesHtml = sources.length
+    ? `<ul class="source-list">${sources.map((s) => {
+      const day = shortDay(s && s.last_seen);
+      const old = isSourceOld(s && s.last_seen);
+      return `<li>${esc(s && s.source)}, last seen ${esc(day || "unknown")}${old ? ` <span class="pill st-paused">old</span>` : ""}</li>`;
+    }).join("")}</ul>`
+    : "";
   return `
     <section class="today-block" aria-labelledby="today-collector-h">
-      <div class="today-head"><h2 id="today-collector-h">Lead collector</h2>
-        <button class="btn small ghost" type="button" data-today-act="collect">Collect leads now</button></div>
+      <div class="today-head"><h2 id="today-collector-h">Job search</h2>
+        <button class="btn small ghost" type="button" data-today-act="collect">Search for jobs now</button></div>
       <p class="muted">${line}</p>
+      ${detailsHtml}
+      ${sourcesHtml}
     </section>`;
 }
 
-const todayCardHtml = (title, text, label) =>
-  `<div class="today-card"><h2>${esc(title)}</h2><p class="muted">${esc(text)}</p>` +
-  `<p><button class="btn" type="button" data-today-act="admin">${esc(label)}</button></p></div>`;
-
-function renderToday() {
+const TODAY_SLOTS = ["private-top", "public-plan", "public-products", "public-archive", "private-bottom"];
+function ensureTodaySlots() {
   const root = $("#today-root");
-  if (!root) return;
+  if (!root) return null;
+  const slots = {};
+  let complete = true;
+  for (const name of TODAY_SLOTS) {
+    const el = root.querySelector(`[data-today-slot="${name}"]`);
+    if (!el) { complete = false; break; }
+    slots[name] = el;
+  }
+  if (complete) return slots;
+  root.innerHTML = "";
+  for (const name of TODAY_SLOTS) {
+    const div = document.createElement("div");
+    div.dataset.todaySlot = name;
+    root.appendChild(div);
+    slots[name] = div;
+  }
+  return slots;
+}
+
+function openDetailsKeys(el) {
+  const open = new Set();
+  if (!el || typeof el.querySelectorAll !== "function") return open;
+  for (const d of el.querySelectorAll("details[data-archive-group]")) {
+    if (d && d.open && d.dataset && d.dataset.archiveGroup) open.add(d.dataset.archiveGroup);
+  }
+  return open;
+}
+
+function renderTodayPrivate() {
+  const slots = ensureTodaySlots();
+  if (!slots) return;
+  updateCollectorPill();
+  const err = state.todayError;
   if (!state.token) {
-    root.innerHTML = todayCardHtml("Today is private",
-      "It shows the money you have received and the paid work you can pick up, so it needs the admin token.", "Enter admin token");
+    slots["private-top"].innerHTML = todaySignInHtml(false);
+    slots["private-bottom"].innerHTML = "";
     return;
   }
-  const err = state.todayError;
   if (err && err.auth) {
-    root.innerHTML = todayCardHtml("The admin token was refused",
-      "The server answered 401, so the saved token is wrong or was changed. Enter the right one to see your money and leads.", "Enter the token again");
+    slots["private-top"].innerHTML = todaySignInHtml(true);
+    slots["private-bottom"].innerHTML = "";
     return;
   }
   if (!state.today) {
-    root.innerHTML = err
+    slots["private-top"].innerHTML = err
       ? `<div class="today-card"><p>Could not load Today: ${esc(err.message)}. See the banner above and retry.</p></div>`
-      : `<p class="muted">Loading your money and leads…</p>`;
+      : `<p class="muted">Loading your money and open jobs...</p>`;
+    slots["private-bottom"].innerHTML = "";
     return;
   }
   // A failed refresh keeps the last answer on screen, marked, never blanked.
   const t = state.today;
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo" }).format(new Date());
-  const collectorStatus = $("#today-collector-status");
-  if (collectorStatus) collectorStatus.textContent = t.collector ? `collector: ${t.collector.status || "unknown"}` : "collector: no run yet";
-  root.innerHTML = (err ? `<p class="today-stale">Could not refresh (${esc(err.message)}). Showing what loaded at ${esc(String(t.time || "").slice(11, 16) || "an earlier time")} UTC.</p>` : "") +
-    todayMoneyHtml(t) + todayLeadsHtml(t, today) + todayReviewHtml(t, today) + todayProgressHtml(t, today) + todayLinesHtml(t) + todayCollectorHtml(t);
+  slots["private-top"].innerHTML =
+    (err ? `<p class="today-stale">Could not refresh (${esc(err.message)}). Showing what loaded at ${esc(String(t.time || "").slice(11, 16) || "an earlier time")} UTC.</p>` : "") +
+    todayMoneyHtml(t) + todayLeadsHtml(t, today) + todayProgressHtml(t, today) + todayReviewHtml(t, today);
+  slots["private-bottom"].innerHTML = todayCollectorHtml(t);
+}
+
+function renderTodayPlan() {
+  const slots = ensureTodaySlots();
+  if (!slots) return;
+  slots["public-plan"].innerHTML = todayFirstPlanHtml() + todayNextIdeasHtml();
+}
+
+function renderTodayProducts() {
+  const slots = ensureTodaySlots();
+  if (!slots) return;
+  slots["public-products"].innerHTML = todayProductsHtml();
+}
+
+function renderTodayArchive() {
+  const slots = ensureTodaySlots();
+  if (!slots) return;
+  const slot = slots["public-archive"];
+  const next = todayArchiveHtml(openDetailsKeys(slot));
+  if (slot.innerHTML !== next) slot.innerHTML = next;
+}
+
+function renderToday() {
+  renderTodayPrivate();
+  renderTodayPlan();
+  renderTodayProducts();
+  renderTodayArchive();
+}
+
+async function loadTopBrief() {
+  const top = topOpportunity(state.opportunities);
+  if (!top) {
+    state.topBrief = null;
+    topBriefFetchedId = null;
+    return;
+  }
+  const id = Number(top.id);
+  const cached = getCachedDetail(id);
+  if (cached) {
+    state.topBrief = { id, brief: (Array.isArray(cached.briefs) && cached.briefs[0]) || null };
+    topBriefFetchedId = id;
+    renderTodayPlan();
+    return;
+  }
+  if (topBriefFetchedId === id) return;
+  topBriefFetchedId = id;
+  const seq = ++topBriefSeq;
+  try {
+    const d = await api(`/api/opportunities/${id}`);
+    if (seq !== topBriefSeq) return;
+    if (d && d.opportunity) setCachedDetail(id, d);
+    state.topBrief = { id, brief: (d && Array.isArray(d.briefs) && d.briefs[0]) || null };
+    renderTodayPlan();
+  } catch {
+    // Keep the shortened list texts when the full brief fails.
+  }
+}
+
+async function refreshProducts() {
+  const seq = ++productsSeq;
+  try {
+    const d = await api("/api/products");
+    if (seq !== productsSeq) return;
+    state.products = d && typeof d === "object" && Array.isArray(d.products) ? d : null;
+    state.productsError = !state.products;
+  } catch {
+    if (seq !== productsSeq) return;
+    state.productsError = !state.products;
+  }
+  state.productsLoaded = true;
+  renderTodayProducts();
 }
 
 async function refreshToday() {
@@ -479,22 +845,26 @@ async function refreshToday() {
   // Like refreshTargets: only the flag for the fetch about to run clears.
   state.apiFailures = (state.apiFailures || []).filter((f) => f !== "/api/today");
   if (!state.token) {
+    scrollTopAfterSignIn = false;
     state.today = null;
     state.todayError = null;
-    renderToday();
+    renderTodayPrivate();
     renderApiErrors();
     return;
   }
-  if (!state.today) renderToday();
+  if (!state.today) renderTodayPrivate();
+  let loaded = false;
   try {
     const d = await api("/api/today");
     if (seq !== todaySeq) return;
     state.today = d && typeof d === "object" ? d : {};
     state.todayError = null;
+    loaded = true;
   } catch (e) {
     if (seq !== todaySeq) return;
+    scrollTopAfterSignIn = false;
     if (e && e.status === 401) {
-      // A wrong token is no outage: the card says so and offers the modal.
+      // A wrong token is no outage: the sign-in line says so and offers the modal.
       state.today = null;
       state.todayError = { auth: true };
     } else {
@@ -502,15 +872,21 @@ async function refreshToday() {
       state.apiFailures.push("/api/today");
     }
   }
-  renderToday();
+  renderTodayPrivate();
   renderApiErrors();
+  if (loaded && scrollTopAfterSignIn) {
+    scrollTopAfterSignIn = false;
+    if (activeTabName === "today" && typeof window !== "undefined" && typeof window.scrollTo === "function") {
+      window.scrollTo(0, 0);
+    }
+  }
 }
 
 function todayTokenRefused(msg) {
   state.today = null;
   state.todayError = { auth: true };
-  renderToday();
-  toast(msg || "The admin token was refused (401). Enter it again.");
+  renderTodayPrivate();
+  toast(msg || "The saved token no longer works. Enter it again.");
 }
 
 const findTodayLead = (id) => {
@@ -596,18 +972,18 @@ const workerStatusBit = (e) =>
 
 async function collectLeadsNow(btn) {
   if (!state.token) { openAdminModal(TODAY_LOCKED_NOTE); return; }
-  if (btn) { btn.disabled = true; btn.textContent = "Collecting…"; }
+  if (btn) { btn.disabled = true; btn.textContent = "Searching..."; }
   try {
     const r = await api("/api/run?job=leads", { method: "POST" });
-    toast(`Collecting leads${r && r.reason ? `: ${r.reason}` : ""}. Today refreshes in ${TODAY_COLLECT_REFRESH_MS / 1000} s.`);
+    toast(`Searching for jobs${r && r.reason ? `: ${r.reason}` : ""}. This page refreshes in ${TODAY_COLLECT_REFRESH_MS / 1000} s.`);
     // Delayed only: the run happens after the 202, so an immediate refresh
     // would repaint the old list.
     setTimeout(() => { refreshToday().catch(() => {}); }, TODAY_COLLECT_REFRESH_MS);
   } catch (e) {
     if (e && e.status === 401) return todayTokenRefused();
-    toast(`Collect failed: ${e.message}${workerStatusBit(e)}`);
+    toast(`Job search failed: ${e.message}${workerStatusBit(e)}`);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Collect leads now"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Search for jobs now"; }
   }
 }
 
@@ -629,10 +1005,10 @@ function openStudyEligibility(id) {
     <label><input id="m-eligible" type="checkbox" required> I checked the source and meet its location and participant requirements.</label>
     <label>Suitability after checking (6–10)<input id="m-eligibility-fit" type="number" min="6" max="10" required value="${Math.max(6, Math.min(10, Number(lead.fit) || 6))}"></label>
     <p class="muted">This adds the study to recommendations. It does not submit an application or record income.</p>
-    <div class="actions"><button class="btn ghost" value="cancel" formnovalidate type="submit">Cancel</button>
+    <div class="actions"><button class="btn ghost" data-modal-cancel="1" type="button">Cancel</button>
       <button class="btn" id="m-confirm-eligibility" type="submit">Confirm eligibility</button></div>`);
   f.addEventListener("submit", async (ev) => {
-    if (!(ev.submitter && ev.submitter.id === "m-confirm-eligibility")) return;
+    if (ev.submitter && ev.submitter.id !== "m-confirm-eligibility") return;
     ev.preventDefault();
     const fit = Number($("#m-eligibility-fit").value);
     if (!$("#m-eligible").checked || !Number.isInteger(fit) || fit < 6 || fit > 10) { toast("Check the requirements and confirm a suitability score from 6 to 10 first."); return; }
@@ -671,11 +1047,11 @@ function openMoneyModal() {
     <label>Evidence<input id="m-evidence" required maxlength="500" placeholder="Payout email 14 Oct, order or payout id"><span class="muted">Required. Only money with a receipt counts, so name the email, order id or payout id.</span></label>
     <label>What earned it (optional)<input id="m-line" maxlength="80" placeholder="lead:12 or a product slug"></label>
     <div class="actions">
-      <button class="btn ghost" value="cancel" formnovalidate type="submit">Cancel</button>
+      <button class="btn ghost" data-modal-cancel="1" type="button">Cancel</button>
       <button class="btn" id="m-save" value="default" type="submit">Record</button>
     </div>`);
   f.addEventListener("submit", async (ev) => {
-    if (!(ev.submitter && ev.submitter.id === "m-save")) return;
+    if (ev.submitter && ev.submitter.id !== "m-save") return;
     ev.preventDefault();
     const raw = $("#m-amount").value.trim();
     const cents = parseMoneyInput(raw);
@@ -704,7 +1080,7 @@ function openMoneyModal() {
         : "Already in the ledger, nothing added.");
       await refreshToday();
     } catch (e) {
-      if (e && e.status === 401) { todayTokenRefused("The admin token was refused (401), so nothing was recorded. Enter it again."); return; }
+      if (e && e.status === 401) { todayTokenRefused("The saved token no longer works, so nothing was recorded. Enter it again."); return; }
       const rejected = moneyRejections(e && e.body);
       toast(rejected ? `Not recorded: ${rejected}` : `Record failed: ${e.message}`);
     } finally {
@@ -1172,7 +1548,7 @@ function vettedNotes(notes) {
 // wholesale on every opportunities refresh; a failed PATCH keeps the row
 // visible with the existing "<Action> failed" toast, exactly as today.
 const DETAIL_CACHE_TTL_MS = 5 * 60 * 1000;
-const detailCache = new Map(); // id -> { notes, at }
+const detailCache = new Map(); // id -> { notes, detail, at }
 function getCachedDetailNotes(id, now = Date.now()) {
   const hit = detailCache.get(id);
   if (!hit) return null;
@@ -1180,7 +1556,18 @@ function getCachedDetailNotes(id, now = Date.now()) {
   return hit.notes;
 }
 function setCachedDetailNotes(id, notes, now = Date.now()) {
-  detailCache.set(id, { notes: String(notes ?? ""), at: now });
+  const prev = detailCache.get(id);
+  detailCache.set(id, { notes: String(notes ?? ""), detail: prev ? prev.detail : null, at: now });
+}
+function getCachedDetail(id, now = Date.now()) {
+  const hit = detailCache.get(id);
+  if (!hit || !hit.detail) return null;
+  if (!Number.isFinite(hit.at) || now - hit.at > DETAIL_CACHE_TTL_MS) { detailCache.delete(id); return null; }
+  return hit.detail;
+}
+function setCachedDetail(id, detail, now = Date.now()) {
+  const notes = detail && detail.opportunity ? detail.opportunity.notes : "";
+  detailCache.set(id, { notes: String(notes ?? ""), detail, at: now });
 }
 // Invalidation: one id after its verdict commits (the row left the queue),
 // everything when a refresh replaces the list rows.
@@ -1201,7 +1588,7 @@ function prefetchReviewDetail(id) {
   if (id === null || id === undefined) return;
   if (getCachedDetailNotes(id) !== null) return;
   api(`/api/opportunities/${id}`).then((d) => {
-    if (d && d.opportunity) setCachedDetailNotes(id, d.opportunity.notes || "");
+    if (d && d.opportunity) setCachedDetail(id, d);
   }).catch(() => {});
 }
 
@@ -1890,6 +2277,7 @@ async function openDrawer(id, focusExp = null) {
   try {
     const d = await api(`/api/opportunities/${id}`);
     state.detail = d;
+    if (d && d.opportunity) setCachedDetail(Number(id), d);
     const o = d.opportunity;
     $("#drawer-slug").textContent = o.slug;
     $("#drawer-body").innerHTML = `
@@ -2074,6 +2462,13 @@ function showModal(html) {
   const f = old.cloneNode(false);
   old.replaceWith(f);
   f.innerHTML = html;
+  f.addEventListener("click", (ev) => {
+    const target = ev.target;
+    const cancel = target && ((target.dataset && target.dataset.modalCancel)
+      ? target
+      : (target.closest && target.closest("[data-modal-cancel]")));
+    if (cancel) $("#modal").close("cancel");
+  });
   $("#modal").showModal();
   return f;
 }
@@ -2101,26 +2496,29 @@ function openAdminModal(subnote = "") {
 }
 $("#btn-admin").addEventListener("click", () => {
   const f = showModal(`
-    <h3>Admin token</h3>
-    <p class="muted">Same value as the <span class="mono">ADMIN_TOKEN</span> env var. Stored in this browser only.</p>
+    <h3>Sign in</h3>
+    <p class="muted">Paste the admin token. It stays in this browser only.</p>
     <label>Token<input id="m-token" type="password" value="${esc(state.token)}" autocomplete="off"></label>
     <div class="actions">
-      <button class="btn ghost" value="cancel" formnovalidate type="submit">Cancel</button>
+      <button class="btn ghost" data-modal-cancel="1" type="button">Cancel</button>
       <button class="btn" id="m-save" value="default" type="submit">Save</button>
     </div>`);
   f.addEventListener("submit", (ev) => {
-    if (ev.submitter && ev.submitter.id === "m-save") {
-      state.token = $("#m-token").value.trim();
-      // Blocked storage still unlocks this tab; the toast says it will not stick.
-      const kept = state.token ? storageSet("aimoney_admin", state.token) : (storageRemove("aimoney_admin"), true);
-      toast(!state.token ? "Admin locked"
-        : kept ? "Admin unlocked" : "Admin unlocked for this tab only (browser storage is blocked)");
-      if (state.detail) renderAdminZone();
-      // Today is private: a new token loads it, no token takes it off screen.
-      state.today = null;
-      state.todayError = null;
-      refreshToday().catch(() => {});
-    }
+    if (ev.submitter && ev.submitter.id !== "m-save") return;
+    ev.preventDefault();
+    state.token = $("#m-token").value.trim();
+    syncAdminButton();
+    // Blocked storage still unlocks this tab; the toast says it will not stick.
+    const kept = state.token ? storageSet("aimoney_admin", state.token) : (storageRemove("aimoney_admin"), true);
+    $("#modal").close();
+    toast(!state.token ? "Signed out"
+      : kept ? "Signed in" : "Signed in for this tab only, because the browser blocks storage");
+    if (state.detail) renderAdminZone();
+    // Today is private: a new token loads it, no token takes it off screen.
+    scrollTopAfterSignIn = Boolean(state.token) && activeTabName === "today";
+    state.today = null;
+    state.todayError = null;
+    refreshToday().catch(() => {});
   }, { once: true });
 });
 
@@ -2143,11 +2541,11 @@ $("#btn-add").addEventListener("click", () => {
       <label>Time to first $<input id="m-first" maxlength="120" placeholder="1-2 weeks"></label>
     </div>
     <div class="actions">
-      <button class="btn ghost" value="cancel" formnovalidate type="submit">Cancel</button>
+      <button class="btn ghost" data-modal-cancel="1" type="button">Cancel</button>
       <button class="btn" id="m-save" value="default" type="submit">Add</button>
     </div>`);
   f.addEventListener("submit", async (ev) => {
-    if (!(ev.submitter && ev.submitter.id === "m-save")) return;
+    if (ev.submitter && ev.submitter.id !== "m-save") return;
     ev.preventDefault();
     try {
       const title = $("#m-title").value.trim();
@@ -2203,11 +2601,11 @@ function openExperimentModal(exp, defaultOpp = null) {
     </div>
     <label>Post-mortem (required when won/lost)<textarea id="m-pm">${esc(exp?.post_mortem || "")}</textarea></label>
     <div class="actions">
-      <button class="btn ghost" value="cancel" formnovalidate type="submit">Cancel</button>
+      <button class="btn ghost" data-modal-cancel="1" type="button">Cancel</button>
       <button class="btn" id="m-save" value="default" type="submit">${isNew ? "Log" : "Save"}</button>
     </div>`);
   f.addEventListener("submit", async (ev) => {
-    if (!(ev.submitter && ev.submitter.id === "m-save")) return;
+    if (ev.submitter && ev.submitter.id !== "m-save") return;
     ev.preventDefault();
     // Same reader as Win and Record money; unreadable text keeps the modal
     // open. The fields show the stored amounts, so empty means cleared: 0.
@@ -2521,6 +2919,7 @@ function paintLastGood() {
 // paint and the banner Retry cover it too.
 async function refresh() {
   refreshToday().catch(() => {});
+  refreshProducts().catch(() => {});
   return refreshTargets({});
 }
 // Targeted refresh: every phone action refetches only the endpoints its write
@@ -2551,6 +2950,7 @@ async function refreshTargets(want = {}) {
     fetchHealth ? api("/api/health").catch(() => { state.apiFailures.push("/api/health"); return {}; }) : null,
   ]);
   if (opps) { state.opportunities = opps.opportunities || []; invalidateDetailCache(); }
+  if (opps) { state.opportunitiesLoaded = true; topBriefFetchedId = null; }
   if (exps) state.experiments = exps.experiments || [];
   if (runs) state.runs = runs.runs || [];
   if (health) state.health = health || {};
@@ -2563,6 +2963,11 @@ async function refreshTargets(want = {}) {
   if (health) $("#rev").textContent = health.rev ? `rev ${health.rev}` : "";
   renderApiErrors();
   renderLedger();
+  if (opps) {
+    renderTodayPlan();
+    renderTodayArchive();
+    loadTopBrief().catch(() => {});
+  }
   renderExperiments();
   renderRuns();
   // Persist the painted surfaces for the next boot's instant paint. Only the
@@ -2576,6 +2981,8 @@ async function refreshTargets(want = {}) {
 // Instant first paint from the last-good cache (placeholders stay when there
 // is no cache); the live refresh below always wins.
 paintLastGood();
+syncAdminButton();
+renderToday();
 refresh().catch((e) => {
   $("#ledger-body").innerHTML = `<tr><td colspan="10">API unreachable: ${esc(e.message)} — is the D1 binding attached?</td></tr>`;
 });

@@ -1015,12 +1015,15 @@ describe("five-second read (audit 2026-09-20-round1 Task 3)", () => {
     assert.ok(js.includes('id="start-here-kill"'), "strip lost its Kill button");
   });
 
-  it("mobile masthead compacts so the strip reads without scrolling on a 360px phone", () => {
+  it("mobile masthead compacts and wraps the lede without overflowing on a 320px-760px phone", () => {
     const mobileAt = css.indexOf("@media (max-width: 760px)");
     assert.ok(mobileAt !== -1, "styles.css lost the mobile block");
     const mobile = css.slice(mobileAt);
     assert.ok(/\.masthead h1 \{ font-size: 22px/.test(mobile), "mobile headline must shrink to 22px");
-    assert.ok(/\.lede \{[^}]*text-overflow: ellipsis/.test(mobile), "mobile lede must collapse to one ellipsized line");
+    assert.ok(!/\.lede \{[^}]*white-space:\s*nowrap/.test(mobile), "mobile lede must wrap instead of forcing horizontal overflow");
+    assert.ok(!/\.lede \{[^}]*text-overflow:\s*ellipsis/.test(mobile), "mobile lede must not clip to one ellipsized line");
+    assert.ok(css.includes(".masthead-inner > div:first-child { min-width: 0;"), "masthead text column must have min-width: 0");
+    assert.ok(/\.table-wrap \{[^}]*max-width:\s*100%[^}]*overflow-x:\s*auto/.test(css), "table-wrap must scroll inside its own box");
     assert.ok(/\.masthead-inner \{[^}]*padding: 16px 16px 12px/.test(mobile), "mobile masthead must tighten its padding");
   });
 
@@ -1247,6 +1250,7 @@ describe("shipped-JS parse gate (audit 2026-09-20-round2 Task 1)", () => {
     const shipped = [
       "public/app.js",
       "functions/api/[[path]].js",
+      "functions/lib/products.js",
       "worker/src/index.js",
       "worker/src/lib.js",
       "worker/src/rev.js",
@@ -2877,12 +2881,15 @@ function bootDashboard({ token = "", storage = "memory", search = "", routes = {
   const els = new Map();
   const fetches = [];
   const timers = [];
+  const scrolls = [];
   const matches = (el, sel) => {
     if (sel.startsWith(".")) return String(el.className || "").split(/\s+/).includes(sel.slice(1));
-    const attr = /^\[data-([a-z-]+)\]$/.exec(sel);
+    const attr = /^(?:([a-z]+))?\[data-([a-z-]+)(?:="([^"]*)")?\]$/i.exec(sel);
     if (!attr) return false;
-    const key = attr[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    return Boolean(el.dataset && el.dataset[key] !== undefined);
+    if (attr[1] && String(el.tagName || "").toUpperCase() !== attr[1].toUpperCase()) return false;
+    const key = attr[2].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    if (!el.dataset || el.dataset[key] === undefined) return false;
+    return attr[3] === undefined ? true : String(el.dataset[key]) === attr[3];
   };
   const find = (root, sel) => {
     for (const c of (root && root.children) || []) {
@@ -2891,6 +2898,13 @@ function bootDashboard({ token = "", storage = "memory", search = "", routes = {
       if (deep) return deep;
     }
     return null;
+  };
+  const findAll = (root, sel, out = []) => {
+    for (const c of (root && root.children) || []) {
+      if (matches(c, sel)) out.push(c);
+      findAll(c, sel, out);
+    }
+    return out;
   };
   const makeClassList = () => {
     const set = new Set();
@@ -2902,9 +2916,11 @@ function bootDashboard({ token = "", storage = "memory", search = "", routes = {
     };
   };
   const makeEl = (tag = "div") => ({
-    tagName: tag.toUpperCase(), innerHTML: "", textContent: "", value: "", title: "", className: "",
+    tagName: tag.toUpperCase(), _html: "", textContent: "", value: "", title: "", className: "",
     disabled: false, open: false, dataset: {}, style: {}, children: [], listeners: {}, parentNode: null,
     classList: makeClassList(),
+    get innerHTML() { return this.children.length ? this.children.map((c) => c.innerHTML || "").join("") : this._html; },
+    set innerHTML(v) { this._html = String(v ?? ""); this.children = []; },
     addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
     removeEventListener() {},
     dispatch(type, extra = {}) {
@@ -2932,7 +2948,7 @@ function bootDashboard({ token = "", storage = "memory", search = "", routes = {
     scrollIntoView() {},
     closest() { return null; },
     querySelector(sel) { return find(this, sel); },
-    querySelectorAll() { return []; },
+    querySelectorAll(sel) { return findAll(this, sel); },
     showModal() { this.open = true; },
     close() { if (this.open) { this.open = false; this.dispatch("close"); } },
     click() { this.dispatch("click"); },
@@ -2961,15 +2977,16 @@ function bootDashboard({ token = "", storage = "memory", search = "", routes = {
     const call = { path: String(path), method, auth: (init.headers && init.headers.authorization) || "", body: init.body ? JSON.parse(init.body) : null };
     fetches.push(call);
     let hit = routes[`${method} ${call.path}`] ?? routes[call.path];
-    if (typeof hit === "function") hit = hit(call);
+    if (typeof hit === "function") hit = await hit(call);
     const [status, body] = hit || [200, {}];
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   const setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
-  new Function("document", "localStorage", "location", "history", "fetch", "setTimeout", "clearTimeout", js)(
-    document, localStorage, { search, href: `https://aimoney.test/${search}` }, { replaceState() {} }, fetch, setTimeout, () => {});
+  const windowObj = { scrollTo(x, y) { scrolls.push([x, y]); } };
+  new Function("window", "document", "localStorage", "location", "history", "fetch", "setTimeout", "clearTimeout", js)(
+    windowObj, document, localStorage, { search, href: `https://aimoney.test/${search}` }, { replaceState() {} }, fetch, setTimeout, () => {});
   const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r)); };
-  return { $: (sel) => document.querySelector(sel), document, tabs, fetches, timers, store, find, settle };
+  return { $: (sel) => document.querySelector(sel), document, tabs, fetches, timers, scrolls, store, find, settle };
 }
 
 // A click on a Today button reaches the one delegated #today-root listener.
@@ -3033,29 +3050,32 @@ describe("Today tab: the private default (money cockpit 2026-10-16)", () => {
     assert.ok(!deep.$(".formula").classList.contains("hidden"), "the formula belongs to the Priority list");
   });
 
-  it("without a token: one private card, no private read, and its button opens the admin modal with its own subnote", async () => {
+  it("without a token: slim sign-in line, no private read, and its button opens the admin modal with its own subnote", async () => {
     const app = bootDashboard();
     await app.settle();
     const out = app.$("#today-root").innerHTML;
-    assert.ok(out.includes("Today is private"), `private card missing, got: ${out}`);
-    assert.equal(out.split('data-today-act="admin"').length - 1, 1, "the card must offer exactly one admin button");
+    assert.ok(out.includes("Your money and open jobs are private."), `sign-in line missing, got: ${out}`);
+    assert.equal(out.split('data-today-act="admin"').length - 1, 1, "the tab must offer exactly one admin button");
+    assert.ok(out.includes(">Sign in</button>"), "sign-in button label missing");
     assert.ok(!out.includes("Money received"), "no money section may render without a token");
+    assert.equal(app.$("#today-collector-status").classList.contains("hidden"), true, "collector pill must stay hidden without a token");
     assert.equal(fetched(app, "GET", "/api/today").length, 0, "no token, no private read");
     clickToday(app, todayButton({ todayAct: "admin" }));
     assert.ok(app.$("#modal").open, "the button must open the admin modal");
-    assert.equal(adminSubnote(app), "Enter the admin token to see your money and leads.");
+    assert.equal(adminSubnote(app), "Enter the admin token to see your money and open jobs.");
   });
 
-  it("with a token paints money, paid work, progress, lines and the collector, in that order", async () => {
+  it("with a token paints money, open paid work, progress, public blocks and job search, in that order", async () => {
     const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()] } });
     await app.settle();
     const reads = fetched(app, "GET", "/api/today");
     assert.equal(reads.length, 1, "boot must read Today once");
     assert.equal(reads[0].auth, "Bearer tok", "Today reads carry the admin token");
     const out = app.$("#today-root").innerHTML;
-    const at = ["Money received", "Paid work to pick up", "In progress", "Product lines", "Lead collector"].map((h) => out.indexOf(h));
+    const at = ["Money received", "Open paid work", "In progress", "Do this first", "What is online", "Job search"].map((h) => out.indexOf(h));
     assert.ok(at.every((i) => i !== -1), `a section is missing, got: ${at}`);
     assert.deepEqual([...at].sort((a, b) => a - b), at, "sections must render in the spec order");
+    assert.ok(!out.includes("Product lines"), "Product lines block must be removed");
     // Money: per currency, never converted; NOK the Norwegian way.
     assert.ok(out.includes('This month · October 2026</span><span class="stat-value"><span class="money">$1,234.56</span> · <span class="money">1 234,56 kr</span>'), "this month must show each currency on its own");
     assert.ok(out.includes("Last month · September 2026") && out.includes("EUR 50.00"), "last month lost its total");
@@ -3085,33 +3105,33 @@ describe("Today tab: the private default (money cockpit 2026-10-16)", () => {
     assert.ok(out.includes("≈ $80/h guess"), "unknown pay must read as a guess");
     assert.ok(out.includes("Note: [2026-10-15 applied] sent via form"), "the latest note must show");
     assert.ok(out.includes("Won only marks the lead"), "Won must say it records no money");
-    // Product lines and the collector.
-    assert.ok(out.includes('data-today-act="line" data-id="5">CSV Compare</button> <span class="pill st-testing">testing</span>'), "product line lost its title or status");
-    assert.ok(out.includes("Next: 1. Post the demo"), "product line lost its next step");
-    assert.ok(out.includes("Last run 2026-10-16 06:01 · ok · +3 leads"), "collector line lost its time, status or count");
-    assert.ok(out.includes('data-today-act="collect">Collect leads now</button>'), "Collect leads now button missing");
+    // Job search at the bottom.
+    assert.ok(out.includes("Last run 16 Oct 06:01, 3 new jobs."), "job search line lost its human-readable time or count");
+    assert.ok(out.includes('data-today-act="collect">Search for jobs now</button>'), "Search for jobs now button missing");
   });
 
   it("honest empty states when nothing is there yet", async () => {
-    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, { money: { month: "2026-10", previous_month: "2026-09", this_month: {}, last_month: {}, all_time: {}, by_source_this_month: {} }, recent_money: [], leads: [], in_progress: [], lead_counts: {}, lines: [], collector: null, time: "2026-10-16T08:30:00Z" }] } });
+    const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, { money: { month: "2026-10", previous_month: "2026-09", this_month: {}, last_month: {}, all_time: {}, by_source_this_month: {} }, recent_money: [], leads: [], in_progress: [], lead_counts: {}, lines: [], collector: null, sources: [], time: "2026-10-16T08:30:00Z" }] } });
     await app.settle();
     const out = app.$("#today-root").innerHTML;
     for (const copy of ["nothing yet", "No money recorded this month yet.", "No money recorded yet.", "No new paid work right now.",
-      "Nothing applied for or in progress yet.", "No product line is testing or scaling yet.", "The lead collector has not run yet."]) {
+      "Nothing applied for or in progress yet.", "Job search has not run yet."]) {
       assert.ok(out.includes(copy), `empty state missing: ${copy}`);
     }
     assert.ok(!out.includes("$0.00"), "an empty month must never print a fabricated $0.00");
   });
 
-  it("a 401 with a token says the token is wrong and offers the admin modal, without an outage banner", async () => {
+  it("a 401 with a token shows the refused sign-in line, keeps public blocks, and hides the collector pill without an outage banner", async () => {
     const app = bootDashboard({ token: "old", routes: { "/api/today": [401, { error: "admin token required" }] } });
     await app.settle();
     const out = app.$("#today-root").innerHTML;
-    assert.ok(out.includes("The admin token was refused"), `refused card missing, got: ${out}`);
-    assert.ok(out.includes('data-today-act="admin"'), "the refused card must offer the admin modal");
+    assert.ok(out.includes("The saved token no longer works. Sign in again to see your money and open jobs."), `refused line missing, got: ${out}`);
+    assert.equal(out.split('data-today-act="admin"').length - 1, 1, "the refused line must offer exactly one admin button");
+    assert.ok(out.includes("Do this first") && out.includes("What is online"), "public blocks must still show on a refused token");
+    assert.equal(app.$("#today-collector-status").classList.contains("hidden"), true, "collector pill must hide on a refused token");
     assert.ok(!app.$("#api-errors").innerHTML.includes("/api/today"), "a wrong token is not an outage");
     clickToday(app, todayButton({ todayAct: "admin" }));
-    assert.equal(adminSubnote(app), "The saved token was refused (401). Enter the admin token again.");
+    assert.equal(adminSubnote(app), "The saved token no longer works. Enter the admin token again.");
   });
 
   it("other failures name /api/today in the error banner; Retry reloads it; a later failure keeps the last answer", async () => {
@@ -3248,14 +3268,14 @@ describe("Today tab: the private default (money cockpit 2026-10-16)", () => {
     assert.ok(app.$("#modal").open, "a rejected event keeps the modal open for a fix");
   });
 
-  it("Collect leads now POSTs the leads job and reloads Today after a short delay", async () => {
+  it("Search for jobs now POSTs the leads job and reloads Today after a short delay", async () => {
     const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()], "POST /api/run?job=leads": [202, { status: "accepted", job: "leads", worker_status: 202 }] } });
     await app.settle();
     const btn = todayButton({ todayAct: "collect" });
     clickToday(app, btn);
     await app.settle();
     assert.equal(fetched(app, "POST", "/api/run?job=leads").length, 1, "the button must trigger the leads job once");
-    assert.equal(btn.textContent, "Collect leads now", "the button restores after the 202");
+    assert.equal(btn.textContent, "Search for jobs now", "the button restores after the 202");
     const delayed = app.timers.filter((t) => t.ms === 10000);
     assert.equal(delayed.length, 1, "exactly one delayed reload");
     assert.equal(fetched(app, "GET", "/api/today").length, 1, "no immediate reload: the run lands after the 202");
@@ -3545,12 +3565,12 @@ describe("dashboard fixes (money cockpit 2026-10-16)", () => {
     let app;
     assert.doesNotThrow(() => { app = bootDashboard({ storage: "blocked" }); }, "a throwing localStorage must not abort the script");
     await app.settle();
-    assert.ok(app.$("#today-root").innerHTML.includes("Today is private"), "boot must still paint Today");
+    assert.ok(app.$("#today-root").innerHTML.includes("Your money and open jobs are private."), "boot must still paint Start");
     clickToday(app, todayButton({ todayAct: "admin" }));
     Object.assign(app.$("#m-token"), { value: "tok" });
     app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
     await app.settle();
-    assert.equal(app.$("#toast").textContent, "Admin unlocked for this tab only (browser storage is blocked)");
+    assert.equal(app.$("#toast").textContent, "Signed in for this tab only, because the browser blocks storage");
     const reads = fetched(app, "GET", "/api/today");
     assert.equal(reads.length, 1, "a new token must load Today");
     assert.equal(reads[0].auth, "Bearer tok");
@@ -3575,7 +3595,9 @@ describe("dashboard fixes (money cockpit 2026-10-16)", () => {
     Object.assign(app.$("#m-token"), { value: "" });
     app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
     await app.settle();
-    assert.ok(app.$("#today-root").innerHTML.includes("Today is private"), "locking must replace the money on screen");
+    const out = app.$("#today-root").innerHTML;
+    assert.ok(out.includes("Your money and open jobs are private.") && !out.includes("Money received"), "locking must replace the money on screen");
+    assert.ok(out.includes("Do this first"), "locking must keep the public blocks on screen");
     assert.equal(app.store.has("aimoney_admin"), false, "locking must forget the stored token");
   });
 
@@ -3608,8 +3630,10 @@ describe("Today eligibility review and pay provenance", () => {
     await app.settle();
     const out = app.$("#today-root").innerHTML;
     const recommended = out.slice(out.indexOf('aria-labelledby="today-leads-h"'), out.indexOf('aria-labelledby="today-review-h"'));
+    assert.ok(recommended.includes("Best first. The score is the pay per hour times how well the work fits. Unclear pay counts half."));
     assert.ok(!recommended.includes("Participant screening interview"));
     assert.ok(out.includes("Check before spending time") && out.includes("Study eligibility needs confirmation"));
+    assert.ok(out.includes("Not recommended yet. Look up the country rule, the deadline and how they pay before you spend time."));
     assert.equal((out.match(/data-lead-id="31"/g) || []).length, 1, "review duplicates collapse");
     assert.ok(out.includes('data-today-act="eligibility" data-id="31">Review eligibility</button>'));
     assert.ok(!out.includes('data-id="31" data-status="applied"'));
@@ -3646,12 +3670,43 @@ describe("Today eligibility review and pay provenance", () => {
     await app.settle();
     assert.equal(app.$("#agent-pill").classList.contains("hidden"), true);
     assert.equal(app.$("#btn-run").classList.contains("hidden"), true);
-    assert.equal(app.$("#today-collector-status").textContent, "collector: ok");
+    assert.equal(app.$("#today-collector-status").textContent, "job search: ok");
     app.tabs[3].click();
     await app.settle();
     assert.equal(app.$("#today-collector-status").classList.contains("hidden"), true);
     assert.equal(app.$("#agent-pill").classList.contains("hidden"), false);
     assert.ok(!app.$("#runs-body").innerHTML.includes("first cron pass lands within 6h"));
+  });
+  it("keeps the job search pill hidden while /api/today is loading or failed on boot", async () => {
+    let resolveToday;
+    const loading = bootDashboard({
+      token: "tok",
+      routes: { "/api/today": () => new Promise((r) => { resolveToday = r; }) },
+    });
+    assert.equal(loading.$("#today-collector-status").classList.contains("hidden"), true, "pill must stay hidden while /api/today is loading");
+    resolveToday([200, todayFixture()]);
+    await loading.settle();
+    assert.equal(loading.$("#today-collector-status").classList.contains("hidden"), false, "pill must appear once /api/today loads");
+    assert.equal(loading.$("#today-collector-status").textContent, "job search: ok");
+
+    // Sign out, then sign back in while /api/today is still pending: pill must stay hidden until new data arrives.
+    loading.$("#btn-admin").click();
+    Object.assign(loading.$("#m-token"), { value: "" });
+    loading.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await loading.settle();
+    assert.equal(loading.$("#today-collector-status").classList.contains("hidden"), true, "pill must hide on sign-out");
+
+    loading.$("#btn-admin").click();
+    Object.assign(loading.$("#m-token"), { value: "tok2" });
+    loading.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    assert.equal(loading.$("#today-collector-status").classList.contains("hidden"), true, "pill must stay hidden while re-signed-in /api/today loads");
+    resolveToday([200, todayFixture()]);
+    await loading.settle();
+    assert.equal(loading.$("#today-collector-status").classList.contains("hidden"), false, "pill must reappear once new /api/today loads");
+
+    const failed = bootDashboard({ token: "tok", routes: { "/api/today": [500, { error: "down" }] } });
+    await failed.settle();
+    assert.equal(failed.$("#today-collector-status").classList.contains("hidden"), true, "pill must stay hidden when /api/today fails on boot");
   });
 });
 
@@ -3666,5 +3721,467 @@ describe("lead rate currency and range disclosure", () => {
     assert.ok(out.includes("£45/hr") && out.includes("≈ $59/h converted"));
     assert.ok(out.includes("$40-60/hr") && out.includes("≈ $50/h midpoint"));
     assert.ok(out.includes("not a promised rate"));
+  });
+});
+
+describe("Start tab: public-first layout, full brief, products, archive and hostile data", () => {
+  const mkOpp = (id, over = {}) => ({
+    id, slug: `idea-${id}`, title: `Idea ${id}`, one_liner: `One-liner ${id}`, category: "services",
+    status: "backlog", value: 7, effort: 3, confidence: 7, fit: 8, score: 1000 - id * 50,
+    est_monthly_low: 1400, est_monthly_high: 4500, time_to_first_dollar: "1-2 weeks",
+    capital_needed: "$0", source_url: "", brief_summary: `Short summary ${id}`,
+    brief_first_steps: `1. Short step ${id}`, needs_review: 0,
+    updated_at: `2026-12-${String(Math.min(28, 10 + id)).padStart(2, "0")}T10:00:00Z`,
+    ...over,
+  });
+
+  const sampleOpportunities = () => {
+    const active = [
+      mkOpp(1, { title: "Top Plan", one_liner: "Apply at https://work.mercor.com/jobs/1 today.", score: 9500, status: "testing", brief_summary: "List summary fallback", brief_first_steps: "1. List step fallback" }),
+      ...Array.from({ length: 7 }, (_, i) => mkOpp(2 + i, { title: `Next ${i + 1}`, score: 8000 - i * 100, est_monthly_low: i === 0 ? 0 : 500, est_monthly_high: i === 0 ? 0 : 2000, brief_first_steps: `1. Do next ${i + 1}\n2. Second` })),
+    ];
+    const paused = Array.from({ length: 6 }, (_, i) => mkOpp(20 + i, {
+      status: "paused", title: `Paused ${i + 1}`, score: 99999,
+      brief_summary: i === 0 ? "" : `Paused brief ${i + 1}`,
+      one_liner: `Paused one-liner ${i + 1}`,
+      updated_at: `2026-12-${String(10 + i).padStart(2, "0")}T10:00:00Z`,
+    }));
+    const killed = Array.from({ length: 14 }, (_, i) => mkOpp(40 + i, {
+      status: "killed", title: `Killed ${i + 1}`, score: 99999,
+      brief_summary: `Killed reason ${i + 1}`,
+      updated_at: `2026-12-${String(10 + i).padStart(2, "0")}T10:00:00Z`,
+    }));
+    return [...paused, ...killed, ...active];
+  };
+
+  const sampleFullDetail = () => ({
+    opportunity: mkOpp(1, { title: "Top Plan", notes: "Full notes" }),
+    briefs: [{
+      version: 1,
+      summary: "Full summary explaining why this pays fastest.",
+      risks: "Need to verify at https://verify.example.com/rules before starting.",
+      first_steps: "1. Open https://work.mercor.com/jobs/apply and complete your profile.\n2. Take the test.\n3. Track responses.",
+      sources_json: JSON.stringify([{ title: "Mercor roles", url: "https://work.mercor.com/explore" }]),
+    }],
+    experiments: [],
+  });
+
+  const sampleProducts = (minsAgo = 12, apify = { tools: 22, tools_used_30d: 2 }) => ({
+    checked_at: new Date(Date.now() - minsAgo * 60000 - 15000).toISOString(),
+    apify,
+    products: [
+      { id: "apify", name: "Apify tools", url: "https://apify.com/vimplement", group: "earn", text: "Small paid tools.", state: "up" },
+      { id: "storewatch", name: "StoreWatch", url: "https://storewatch-app.pages.dev/", group: "earn", text: "Checks Shopify shops.", state: "down" },
+      { id: "vinvest", name: "VInvest", url: "https://vlinvest.pages.dev/", group: "demo", text: "Portfolio planning.", state: "unknown" },
+    ],
+  });
+
+  it("header copy, Start label/aria-label, hidden collector pill, and mobile button targets", () => {
+    assert.ok(html.includes('<p class="lede">Start with the plan. Below it you see what is online and what did not work.</p>'));
+    assert.ok(html.includes('<button class="tab active" data-tab="today" type="button">Start</button>'));
+    assert.ok(html.includes('<section id="tab-today" class="tabpanel" aria-label="Start">'));
+    assert.ok(html.includes('id="today-collector-status"') && html.includes('class="agent-pill hidden" id="today-collector-status"'));
+    assert.ok(!html.includes("collector: sign in"), "header must not show 'collector: sign in'");
+    const mobile = css.slice(css.indexOf("@media (max-width: 760px)"));
+    assert.ok(mobile.includes("min-height: 40px"), "mobile buttons on Start tab must be at least 40px high");
+  });
+
+  it("linkifyText turns plain https URLs into host-name links and escapes everything else", () => {
+    const escStart = js.indexOf("const esc = ");
+    const escEnd = js.indexOf("// Only plain web links", escStart);
+    const safeStart = js.indexOf("const safeUrl");
+    const safeEnd = js.indexOf("const API_READ_TIMEOUT_MS", safeStart);
+    const fnStart = js.indexOf("function linkifyText");
+    const fnEnd = js.indexOf("function monthlyRangeText", fnStart);
+    const linkifyText = new Function(`${js.slice(escStart, escEnd)}\n${js.slice(safeStart, safeEnd)}\n${js.slice(fnStart, fnEnd)}\nreturn linkifyText;`)();
+    assert.equal(
+      linkifyText("Apply at https://work.mercor.com/jobs/123."),
+      'Apply at <a href="https://work.mercor.com/jobs/123" target="_blank" rel="noreferrer">work.mercor.com</a>.'
+    );
+    assert.equal(
+      linkifyText('<script>x</script> "quote" https://a.test/x?a=1&b=2'),
+      '&lt;script&gt;x&lt;/script&gt; &quot;quote&quot; <a href="https://a.test/x?a=1&amp;b=2" target="_blank" rel="noreferrer">a.test</a>'
+    );
+    assert.equal(linkifyText("javascript:alert(1)"), "javascript:alert(1)");
+    assert.equal(linkifyText("broken https:// here"), "broken https:// here");
+  });
+
+  it("without a token: renders sign-in line, Do this first (full brief + links), Then in this order (max 6), What is online, On hold, Tried and stopped, with zero /api/today requests", async () => {
+    const app = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: sampleOpportunities() }],
+        "/api/opportunities/1": [200, sampleFullDetail()],
+        "/api/products": [200, sampleProducts(12)],
+      },
+    });
+    await app.settle();
+    assert.equal(fetched(app, "GET", "/api/today").length, 0, "must not call /api/today without a token");
+    assert.equal(fetched(app, "GET", "/api/opportunities/1").length, 1, "must read the top idea full brief once");
+    const out = app.$("#today-root").innerHTML;
+    const order = ["Your money and open jobs are private.", "Do this first", "Then, in this order", "What is online", "On hold", "Tried and stopped"].map((t) => out.indexOf(t));
+    assert.ok(order.every((i) => i !== -1), `missing a public block: ${order}`);
+    assert.deepEqual([...order].sort((a, b) => a - b), order, "public blocks must render in exact order");
+    assert.equal(out.split('data-today-act="admin"').length - 1, 1, "exactly one Sign in button");
+    // Block b: Do this first
+    assert.ok(out.includes("Top Plan"), "top active idea must win over higher-scored paused/killed ideas");
+    assert.ok(out.includes("$1,400 to $4,500 a month"), "monthly range formatted cleanly");
+    assert.ok(out.includes("Cost to start: $0") && out.includes("First money: 1-2 weeks"));
+    assert.ok(out.includes('<ol class="plan-steps">') && out.includes('<a href="https://work.mercor.com/jobs/apply" target="_blank" rel="noreferrer">work.mercor.com</a>'));
+    assert.ok(out.includes("Why this one") && out.includes("Full summary explaining why this pays fastest."));
+    assert.ok(out.includes("Know this") && out.includes('<a href="https://verify.example.com/rules" target="_blank" rel="noreferrer">verify.example.com</a>'));
+    assert.ok(out.includes("Sources") && out.includes('<a href="https://work.mercor.com/explore" target="_blank" rel="noreferrer">Mercor roles</a>'));
+    assert.ok(out.includes('data-today-act="line" data-id="1">Open the full plan</button>'));
+    // Block c: Then, in this order (at most 6, excludes Next 7, skips 0/0 range on Next 1)
+    const nextSection = out.slice(out.indexOf("Then, in this order"), out.indexOf("What is online"));
+    assert.ok(nextSection.includes("Next 1") && nextSection.includes("Next 6") && !nextSection.includes("Next 7"), "must show at most 6 next ideas");
+    assert.ok(!nextSection.includes("Paused 1") && !nextSection.includes("Killed 1") && !nextSection.includes("Top Plan"));
+    assert.ok(!nextSection.includes("$0 a month"), "must omit monthly range when both numbers are 0");
+    assert.ok(nextSection.includes("$500 to $2,000 a month") && nextSection.includes("First step: Do next 2"));
+    // Block d: What is online
+    assert.ok(out.includes("Can earn money") && out.includes("Demos"));
+    assert.ok(out.includes(">Up</span>") && out.includes(">Not answering</span>") && out.includes(">Not checked</span>"));
+    assert.ok(out.includes("22 tools, 2 of them used in the last 30 days"));
+    assert.ok(out.includes("Checked 12 minutes ago"));
+    // Block e: On hold + Tried and stopped (newest updated_at first, at most 5 then Show all N)
+    const pausedSection = out.slice(out.indexOf("On hold"), out.indexOf("Tried and stopped"));
+    assert.ok(pausedSection.indexOf("Paused 6") < pausedSection.indexOf("Paused 2"), "newest updated_at must come first");
+    assert.ok(pausedSection.includes("Show all 6") && pausedSection.includes("Paused one-liner 1"), "missing brief falls back to one-liner");
+    const killedSection = out.slice(out.indexOf("Tried and stopped"));
+    assert.ok(killedSection.includes("Show all 14"), "must offer Show all 14 for killed ideas");
+    assert.ok(killedSection.indexOf("Killed 14") < killedSection.indexOf("Killed 10"), "newest killed must come first");
+    // Clicking "Open the full plan" opens the drawer.
+    clickToday(app, todayButton({ todayAct: "line", id: "1" }));
+    await app.settle();
+    assert.equal(app.$("#drawer").classList.contains("hidden"), false, "Open the full plan must open the drawer");
+  });
+
+  it("falls back to shortened list texts when full brief fails, and keeps the rest when /api/products fails or apify is null", async () => {
+    const app = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: [mkOpp(1, { title: "Only Active", est_monthly_low: 0, est_monthly_high: 0, brief_first_steps: "1. Fallback step", brief_summary: "Fallback summary" })] }],
+        "/api/opportunities/1": [500, { error: "boom" }],
+        "/api/products": [500, { error: "down" }],
+      },
+    });
+    await app.settle();
+    const out = app.$("#today-root").innerHTML;
+    assert.ok(out.includes("Only Active") && out.includes("Fallback step") && out.includes("Fallback summary"), "list texts must show when full brief fails");
+    assert.ok(!out.includes("a month"), "must omit monthly range when both numbers are 0");
+    assert.ok(!out.includes("Then, in this order"), "must omit Then, in this order when there are no other active ideas");
+    assert.ok(out.includes("Could not check the sites right now."), "products failure message missing");
+    assert.ok(!out.includes(">Up</span>") && !out.includes("Can earn money"), "products failure must show nothing false");
+
+    // Apify numbers missing -> line omitted cleanly.
+    const noApify = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: [] }],
+        "/api/products": [200, sampleProducts(5, null)],
+      },
+    });
+    await noApify.settle();
+    const out2 = noApify.$("#today-root").innerHTML;
+    assert.ok(out2.includes("Apify tools") && !out2.includes("used in the last 30 days"), "missing apify stats must leave that line out");
+  });
+
+  it("with a token: renders full order including Check before spending time, public blocks, Job search sources + old marker, without wiping private DOM or open details on partial repaint", async () => {
+    const payload = todayFixture();
+    payload.needs_review = [{ id: 31, source: "userinterviews", kind: "study", title: "Verify study", url: "https://www.userinterviews.com/studies/31", pay_text: "$100", fit: 5, status: "new", notes: "", score: 0, eligibility: { status: "unknown", reason: "Check Norway" } }];
+    const recentIso = new Date(Date.now() - 2 * 86400000).toISOString();
+    const oldIso = new Date(Date.now() - 25 * 86400000).toISOString();
+    payload.sources = [
+      { source: "mercor", last_seen: "2026-12-28T06:00:00Z" },
+      { source: "alignerr", last_seen: recentIso },
+      { source: "dataannotation", last_seen: oldIso },
+    ];
+    let resolveProducts;
+    const app = bootDashboard({
+      token: "tok",
+      routes: {
+        "/api/today": [200, payload],
+        "/api/opportunities?limit=200": [200, { opportunities: sampleOpportunities() }],
+        "/api/opportunities/1": [200, sampleFullDetail()],
+        "/api/products": () => new Promise((r) => { resolveProducts = r; }),
+      },
+    });
+    await app.settle();
+    // Simulate user opening the killed <details> and check private slot identity before products arrive.
+    const privateSlot = app.$("#today-root").querySelector('[data-today-slot="private-top"]');
+    const archiveSlot = app.$("#today-root").querySelector('[data-today-slot="public-archive"]');
+    const fakeDetails = app.document.createElement("details");
+    fakeDetails.dataset.archiveGroup = "killed";
+    fakeDetails.open = true;
+    archiveSlot.appendChild(fakeDetails);
+    const privateBefore = privateSlot.innerHTML;
+
+    // Now products arrive: must update only public-products without touching private-top or public-archive.
+    resolveProducts([200, sampleProducts(12)]);
+    await app.settle();
+    assert.equal(privateSlot.innerHTML, privateBefore, "arriving products must not wipe private-top");
+    assert.equal(archiveSlot.querySelector("details[data-archive-group]").open, true, "arriving products must not close an opened details");
+
+    // Verify full rendered order and that an opportunities repaint preserves opened <details>.
+    let healthCalls = 0;
+    const app2 = bootDashboard({
+      token: "tok",
+      routes: {
+        "/api/today": [200, payload],
+        "/api/opportunities?limit=200": [200, { opportunities: sampleOpportunities() }],
+        "/api/opportunities/1": [200, sampleFullDetail()],
+        "/api/products": [200, sampleProducts(12)],
+        "/api/health": () => (++healthCalls === 1 ? [500, { error: "blip" }] : [200, { ok: true }]),
+      },
+    });
+    await app2.settle();
+    const out = app2.$("#today-root").innerHTML;
+    const order = [
+      "Money received",
+      "Open paid work",
+      "In progress",
+      "Check before spending time",
+      "Do this first",
+      "Then, in this order",
+      "What is online",
+      "On hold",
+      "Tried and stopped",
+      "Job search",
+    ].map((h) => out.indexOf(h));
+    assert.ok(order.every((i) => i !== -1), `missing a section in signed-in view: ${order}`);
+    assert.deepEqual([...order].sort((a, b) => a - b), order, "signed-in sections must follow exact spec order");
+    assert.ok(!out.includes("Product lines"), "Product lines must not render");
+    assert.ok(out.includes("mercor, last seen 28 Dec"), "job search must show formatted last-seen date");
+    const daAt = out.indexOf("dataannotation, last seen");
+    const daLine = out.slice(daAt, out.indexOf("</li>", daAt));
+    assert.ok(daLine.includes(">old</span>"), "sources older than 14 days must be marked old");
+    const alAt = out.indexOf("alignerr, last seen");
+    const alLine = out.slice(alAt, out.indexOf("</li>", alAt));
+    assert.ok(!alLine.includes(">old</span>"), "fresh sources must not be marked old");
+
+    // Re-running opportunities refresh while a <details> is open must keep the open attribute.
+    const archiveSlot2 = app2.$("#today-root").querySelector('[data-today-slot="public-archive"]');
+    const openDetails = app2.document.createElement("details");
+    openDetails.dataset.archiveGroup = "killed";
+    openDetails.open = true;
+    archiveSlot2.appendChild(openDetails);
+    app2.$("#api-retry").click();
+    await app2.settle();
+    assert.ok(archiveSlot2.innerHTML.includes('<details class="archive-more" data-archive-group="killed" open>'), "opportunities repaint must preserve opened details");
+  });
+
+  it("escapes hostile markup and blocks javascript: URLs in titles, steps, sources and products", async () => {
+    const hostileOpp = mkOpp(1, {
+      title: '<script>alert("t")</script> "quotes"',
+      one_liner: "Try javascript:alert(1) or 'quoted'",
+      brief_summary: "<img src=x onerror=alert(1)>",
+      brief_first_steps: "1. <script>step()</script>",
+    });
+    const hostileNext = mkOpp(2, {
+      title: "<svg onload=alert(1)>",
+      one_liner: 'javascript:alert(2) "bad"',
+      brief_first_steps: "1. Visit javascript:alert(3)",
+    });
+    const hostileKilled = mkOpp(3, {
+      status: "killed",
+      title: "<b>Dead</b>",
+      brief_summary: "<script>dead()</script>",
+    });
+    const app = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: [hostileOpp, hostileNext, hostileKilled] }],
+        "/api/opportunities/1": [200, {
+          opportunity: hostileOpp,
+          briefs: [{
+            version: 1,
+            summary: "<script>sum()</script>",
+            risks: '<b>risk</b> "q"',
+            first_steps: '1. Run <script>x</script> at https://safe.example/"onclick="bad() and javascript:alert(1)',
+            sources_json: JSON.stringify([
+              { title: '<script>src</script>', url: "javascript:alert(1)" },
+              { title: "", url: "javascript:alert(2)" },
+            ]),
+          }],
+          experiments: [],
+        }],
+        "/api/products": [200, {
+          checked_at: new Date().toISOString(),
+          apify: null,
+          products: [
+            { id: "evil", name: '<script>prod()</script>', url: "javascript:alert(1)", group: "earn", text: '<img src=x onerror=alert(1)> "q"', state: "up" },
+          ],
+        }],
+      },
+    });
+    await app.settle();
+    const out = app.$("#today-root").innerHTML;
+    assert.ok(!out.includes("<script>"), "raw <script> must never appear in Start HTML");
+    assert.ok(!out.includes("<img "), "raw <img> must never appear in Start HTML");
+    assert.ok(!out.includes("<svg "), "raw <svg> must never appear in Start HTML");
+    assert.ok(!out.includes('href="javascript:'), "javascript: must never become an href");
+    assert.ok(!out.includes('onclick="bad()'), "quotes must never break out of href attributes");
+    assert.ok(out.includes("&lt;script&gt;alert(&quot;t&quot;)&lt;/script&gt;"), "escaped title must still render safely");
+    assert.ok(out.includes("&lt;script&gt;prod()&lt;/script&gt;"), "escaped product name must still render safely");
+    assert.ok(out.includes('<a href="https://safe.example/" target="_blank" rel="noreferrer">safe.example</a>&quot;onclick=&quot;bad()'));
+  });
+});
+
+describe("Round 2 fixes: ranges, job search copy, modals, sign-in scroll, words and _headers", () => {
+  it("formats monthly ranges honestly for 0-to-high, low-only, equal, range and empty", () => {
+    const grpStart = js.indexOf("const groupThousands");
+    const grpEnd = js.indexOf("// Ledger amounts", grpStart);
+    const usdStart = js.indexOf("const usdWhole");
+    const usdEnd = js.indexOf("// Plain https", usdStart);
+    const fnStart = js.indexOf("function monthlyRangeText");
+    const fnEnd = js.indexOf("function parseStepsList", fnStart);
+    const monthlyRangeText = new Function(
+      `${js.slice(grpStart, grpEnd)}\n${js.slice(usdStart, usdEnd)}\n${js.slice(fnStart, fnEnd)}\nreturn monthlyRangeText;`
+    )();
+    assert.equal(monthlyRangeText(0, 5000), "up to $5,000 a month");
+    assert.equal(monthlyRangeText(null, 5000), "up to $5,000 a month");
+    assert.equal(monthlyRangeText(200, 0), "from $200 a month");
+    assert.equal(monthlyRangeText(200, null), "from $200 a month");
+    assert.equal(monthlyRangeText(200, 200), "$200 a month");
+    assert.equal(monthlyRangeText(1400, 4500), "$1,400 to $4,500 a month");
+    assert.equal(monthlyRangeText(0, 0), "");
+    assert.equal(monthlyRangeText(null, ""), "");
+  });
+
+  it("uses First money: label, updated footer copy, Sign in / Signed in header button and _headers", async () => {
+    assert.ok(html.includes("<span>AIMoney Lab · stopped ideas stay listed with the reason</span>"), "footer copy mismatch");
+    assert.ok(!html.includes("scores recompute on every write"), "old footer text must be gone");
+    assert.ok(html.includes('<button id="btn-admin" class="btn" type="button">Sign in</button>'), "header button must default to Sign in");
+    assert.ok(!js.includes("Time to first money:"), "old Time to first money label must be replaced with First money:");
+
+    const headers = readFileSync(join(ROOT, "_headers"), "utf8");
+    assert.ok(headers.includes("/*"), "_headers must target /*");
+    assert.ok(headers.includes("X-Robots-Tag: noindex, nofollow"), "_headers must block search indexing");
+    assert.ok(headers.includes("X-Frame-Options: DENY"), "_headers must deny framing");
+    assert.ok(headers.includes("Referrer-Policy: same-origin"), "_headers must set Referrer-Policy");
+
+    const signedOut = bootDashboard();
+    await signedOut.settle();
+    assert.equal(signedOut.$("#btn-admin").textContent, "Sign in");
+
+    const signedIn = bootDashboard({ token: "tok", routes: { "/api/today": [200, todayFixture()] } });
+    await signedIn.settle();
+    assert.equal(signedIn.$("#btn-admin").textContent, "Signed in");
+  });
+
+  it("renders human-readable job search line for 0, 1, 2+ jobs and hides raw details unless non-ok", async () => {
+    const mkRun = (status, added, error) => ({
+      ...todayFixture(),
+      collector: { started_at: "2026-12-28T23:04:00Z", finished_at: "2026-12-28T23:05:00Z", status, added, error },
+    });
+
+    for (const [added, expected] of [
+      [0, "Last run 28 Dec 23:05, no new jobs."],
+      [1, "Last run 28 Dec 23:05, 1 new job."],
+      [2, "Last run 28 Dec 23:05, 2 new jobs."],
+    ]) {
+      const app = bootDashboard({ token: "tok", routes: { "/api/today": [200, mkRun("ok", added, "mercor:ok:18 seen:mercor=368")] } });
+      await app.settle();
+      const out = app.$("#today-root").innerHTML;
+      assert.ok(out.includes(expected), `expected ${expected}, got: ${out}`);
+      assert.ok(!out.includes("mercor:ok:18"), "ok run must not print raw collector markers on Start");
+      assert.ok(!out.includes("Some sources did not answer."));
+      assert.ok(!out.includes("<summary>Details</summary>"));
+      assert.equal(app.$("#today-collector-status").textContent, "job search: ok");
+    }
+
+    const failApp = bootDashboard({
+      token: "tok",
+      routes: { "/api/today": [200, mkRun("error", 0, "mercor:fail:HTTP_503 <script>x</script>")] },
+    });
+    await failApp.settle();
+    const out = failApp.$("#today-root").innerHTML;
+    assert.ok(out.includes("Last run 28 Dec 23:05, no new jobs. Some sources did not answer."));
+    assert.ok(out.includes('<details class="job-details"><summary>Details</summary>'), "non-ok details must start closed");
+    assert.ok(!out.includes("<details class=\"job-details\" open"), "non-ok details must not start open");
+    assert.ok(out.includes("mercor:fail:HTTP_503 &lt;script&gt;x&lt;/script&gt;"), "raw detail text must be escaped");
+  });
+
+  it("all five modals use type=button Cancel so Enter triggers the main submit button while Cancel and Escape save nothing", async () => {
+    assert.ok(!js.includes('value="cancel" formnovalidate type="submit"'), "no modal may keep Cancel as the first submit button");
+    assert.equal(js.split('data-modal-cancel="1" type="button">Cancel</button>').length - 1, 5, "all five modals must use a type=button Cancel");
+    for (const reqField of ['id="m-eligible" type="checkbox" required', 'id="m-amount" required', 'id="m-title" required', 'id="m-name" required']) {
+      assert.ok(js.includes(reqField), `modal lost required attribute: ${reqField}`);
+    }
+
+    // Cancel click closes the sign-in modal without saving anything or calling /api/today.
+    const app = bootDashboard({ routes: { "/api/today": [200, todayFixture()] } });
+    await app.settle();
+    app.$("#btn-admin").click();
+    assert.equal(app.$("#modal").open, true);
+    const modalHtml = app.$("#modal-form").innerHTML;
+    assert.ok(modalHtml.includes("<h3>Sign in</h3>"), "sign-in modal heading mismatch");
+    assert.ok(modalHtml.includes("Paste the admin token. It stays in this browser only."), "sign-in modal copy mismatch");
+    Object.assign(app.$("#m-token"), { value: "unsaved-tok" });
+    app.$("#modal-form").dispatch("click", { target: { dataset: { modalCancel: "1" }, closest: () => null } });
+    await app.settle();
+    assert.equal(app.$("#modal").open, false, "Cancel must close the modal");
+    assert.equal(app.store.has("aimoney_admin"), false, "Cancel must not store the token");
+    assert.equal(fetched(app, "GET", "/api/today").length, 0, "Cancel must not load private data");
+    assert.equal(app.$("#btn-admin").textContent, "Sign in");
+
+    // Escape (dialog close without submit) saves nothing.
+    clickToday(app, todayButton({ todayAct: "admin" }));
+    Object.assign(app.$("#m-token"), { value: "esc-tok" });
+    app.$("#modal").close();
+    await app.settle();
+    assert.equal(app.store.has("aimoney_admin"), false, "Escape must not store the token");
+    assert.equal(fetched(app, "GET", "/api/today").length, 0, "Escape must not load private data");
+
+    // Enter submits the form via its single default submit button (submitter #m-save or null), saves token, loads private part, updates button and toasts.
+    clickToday(app, todayButton({ todayAct: "admin" }));
+    Object.assign(app.$("#m-token"), { value: "enter-tok" });
+    app.$("#modal-form").dispatch("submit", { submitter: null });
+    await app.settle();
+    assert.equal(app.$("#modal").open, false, "Enter submit must close the modal");
+    assert.equal(app.store.get("aimoney_admin"), "enter-tok", "Enter submit must store the token");
+    assert.equal(app.$("#toast").textContent, "Signed in");
+    assert.equal(app.$("#btn-admin").textContent, "Signed in");
+    assert.equal(fetched(app, "GET", "/api/today").length, 1, "Enter submit must load /api/today");
+    assert.ok(app.$("#today-root").innerHTML.includes("Money received"));
+
+    // Signing out clears token, restores Sign in button and toasts Signed out.
+    app.$("#btn-admin").click();
+    Object.assign(app.$("#m-token"), { value: "" });
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await app.settle();
+    assert.equal(app.$("#toast").textContent, "Signed out");
+    assert.equal(app.$("#btn-admin").textContent, "Sign in");
+  });
+
+  it("scrolls to top once after sign-in on Start, not on refresh, refused token or other tabs", async () => {
+    const app = bootDashboard({ routes: { "/api/today": [200, todayFixture()] } });
+    await app.settle();
+    assert.deepEqual(app.scrolls, [], "initial boot must not scroll");
+
+    clickToday(app, todayButton({ todayAct: "admin" }));
+    Object.assign(app.$("#m-token"), { value: "good-tok" });
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await app.settle();
+    assert.deepEqual(app.scrolls, [[0, 0]], "signing in on Start must scroll to top once after private data loads");
+
+    // Clicking Start again (or automatic refresh) must not scroll again.
+    app.tabs[0].click();
+    await app.settle();
+    assert.deepEqual(app.scrolls, [[0, 0]], "later refreshes must not scroll again");
+
+    // Refused token (401) must never scroll.
+    const refused = bootDashboard({ routes: { "/api/today": [401, { error: "admin token required" }] } });
+    await refused.settle();
+    clickToday(refused, todayButton({ todayAct: "admin" }));
+    Object.assign(refused.$("#m-token"), { value: "bad-tok" });
+    refused.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await refused.settle();
+    assert.deepEqual(refused.scrolls, [], "refused token must not scroll");
+
+    // Signing in from another tab must not scroll.
+    const otherTab = bootDashboard({ search: "?tab=priority", routes: { "/api/today": [200, todayFixture()] } });
+    await otherTab.settle();
+    otherTab.$("#btn-admin").click();
+    Object.assign(otherTab.$("#m-token"), { value: "good-tok" });
+    otherTab.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await otherTab.settle();
+    assert.deepEqual(otherTab.scrolls, [], "signing in from Priority list must not scroll");
   });
 });

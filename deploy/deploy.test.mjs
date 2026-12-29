@@ -363,6 +363,71 @@ describe("$0 starter briefs for faceless-YouTube + SEO-sites (audit 2026-09-26-r
   }
 });
 
+describe("GitHub Actions workflows: read-only tests.yml and secret-gated deploy-worker.yml", () => {
+  it("tests.yml runs Node and Python tests on every push to master and pull request with read-only permissions and no secrets or publish commands", () => {
+    const yml = read(".github/workflows/tests.yml");
+    assert.ok(yml.includes("name: Tests"), "tests.yml must be named Tests");
+    const trigger = yml.slice(yml.indexOf("on:"), yml.indexOf("jobs:"));
+    assert.ok(trigger.includes("push:") && trigger.includes("branches: [master]"), "tests.yml must trigger on push to master");
+    assert.ok(trigger.includes("pull_request:"), "tests.yml must trigger on pull_request");
+    assert.ok(!trigger.includes("paths:"), "tests.yml must run on every push to master");
+    assert.ok(yml.includes("permissions:") && yml.includes("contents: read"), "tests.yml must declare read-only contents permission");
+    assert.ok(yml.includes("timeout-minutes: 10"), "tests.yml job must cap runtime at 10 minutes");
+    assert.ok(yml.includes("actions/checkout@v4"), "tests.yml must check out the repository");
+    assert.ok(yml.includes("actions/setup-node@v4") && yml.includes("node-version: 22"), "tests.yml must set up Node 22");
+    assert.ok(yml.includes("actions/setup-python@v5") && yml.includes('python-version: "3.12"'), "tests.yml must set up Python 3.12");
+    for (const cmd of ["npm ci", "npm test", "python -m unittest scripts/test_push_cockpit.py scripts/test_daily_update.py"]) {
+      assert.ok(yml.includes(cmd), `tests.yml must run ${cmd}`);
+    }
+    assert.ok(yml.indexOf("npm ci") < yml.indexOf("npm test"), "npm ci must precede npm test");
+    assert.ok(yml.indexOf("npm test") < yml.indexOf("python -m unittest"), "npm test must precede Python tests");
+    for (const forbidden of ["secrets.", "CF_API_TOKEN", "CF_ACCOUNT_ID", "ADMIN_TOKEN", "wrangler", "d1 execute", "apply-d1-migrations", "deploy"]) {
+      assert.ok(!yml.includes(forbidden), `tests.yml must not name secrets or publish/DB commands (${forbidden})`);
+    }
+  });
+
+  it("deploy-worker.yml keeps its base name and worker/d1 paths trigger and checks secrets silently", () => {
+    const yml = read(".github/workflows/deploy-worker.yml");
+    assert.ok(yml.includes("name: Deploy research worker"), "deploy-worker.yml must keep its base name");
+    const trigger = yml.slice(yml.indexOf("on:"), yml.indexOf("jobs:"));
+    assert.ok(trigger.includes("branches: [master]"), "deploy-worker.yml must trigger on master");
+    for (const p of ['- "worker/**"', '- "d1/**"', '- ".github/workflows/deploy-worker.yml"']) {
+      assert.ok(trigger.includes(p), `deploy-worker.yml lost base trigger path ${p}`);
+    }
+    assert.ok(!/if:[^\n]*secrets\./.test(yml), "workflow must not reference secrets directly inside if:");
+    const stepsIdx = yml.indexOf("steps:");
+    const firstStep = yml.slice(stepsIdx, yml.indexOf("Notice when Cloudflare secrets are not set", stepsIdx));
+    assert.ok(firstStep.includes("id: cf"), "first step must carry the secrets-check id");
+    assert.ok(firstStep.includes("secrets.CF_API_TOKEN") && firstStep.includes("secrets.CF_ACCOUNT_ID"), "first step must read both secrets from env");
+    assert.ok(firstStep.includes("GITHUB_OUTPUT"), "first step must write to GITHUB_OUTPUT");
+    assert.ok(!/echo[^\n]*CLOUDFLARE_/.test(firstStep), "first step must never print secret values");
+  });
+
+  it("deploy-worker.yml prints a laptop-publish notice when secrets are absent and gates tests and publish steps in order", () => {
+    const yml = read(".github/workflows/deploy-worker.yml");
+    assert.ok(yml.includes("if: steps.cf.outputs.ready != 'true'"), "workflow must run a notice step when secrets are missing");
+    assert.ok(yml.includes("::notice::") && yml.includes("The worker is published from the laptop."), "notice must state the worker is published from the laptop");
+    const gatedMarkers = [
+      "npm ci",
+      "npm test",
+      "npm install -g wrangler",
+      "Fail fast when Cloudflare secrets are empty",
+      "wrangler d1 execute aimoney --file=d1/schema.sql --remote",
+      "./deploy/apply-d1-migrations.sh",
+      "./deploy/stamp-worker-rev.sh",
+      "wrangler deploy --config worker/wrangler.toml",
+    ];
+    let prev = -1;
+    for (const m of gatedMarkers) {
+      const at = yml.indexOf(m);
+      assert.ok(at > prev, `gated step out of order or missing: ${m}`);
+      const window = yml.slice(Math.max(0, at - 120), at + m.length + 120);
+      assert.ok(window.includes("if: steps.cf.outputs.ready == 'true'"), `step must be gated on secrets: ${m}`);
+      prev = at;
+    }
+  });
+});
+
 describe("verify.sh parses as a shell script (2026-10-16)", () => {
   // The text checks above all passed while an unquoted `<` in a case pattern
   // made verify.sh die with a syntax error at its live-revision gate, so the

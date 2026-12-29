@@ -34,6 +34,7 @@ body {
   max-width: 1180px; margin: 0 auto; padding: 28px 20px 18px;
   display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap;
 }
+.masthead-inner > div:first-child { min-width: 0; max-width: 100%; }
 .brand {
   display: flex; align-items: center; gap: 8px;
   font-family: var(--mono); font-size: 12px; letter-spacing: 0.14em;
@@ -41,11 +42,11 @@ body {
 }
 .masthead h1 {
   font-family: var(--serif); font-weight: 700; font-size: 34px;
-  line-height: 1.1; margin: 0 0 8px; max-width: 16em;
+  line-height: 1.1; margin: 0 0 8px; max-width: 16em; overflow-wrap: break-word;
 }
 .brand-mark { flex: none; display: block; }
-.lede { margin: 0; color: var(--muted); max-width: 46em; }
-.masthead-side { display: flex; flex-direction: column; gap: 10px; justify-content: flex-end; min-width: 240px; }
+.lede { margin: 0; color: var(--muted); max-width: 46em; overflow-wrap: break-word; }
+.masthead-side { display: flex; flex-direction: column; gap: 10px; justify-content: flex-end; min-width: 240px; max-width: 100%; }
 .agent-pill {
   display: flex; align-items: center; gap: 8px; font-family: var(--mono);
   font-size: 12.5px; background: var(--wash); border: 1px solid var(--line);
@@ -104,7 +105,7 @@ main { max-width: 1180px; margin: 0 auto; padding: 18px 20px 60px; }
 .filters { display: flex; gap: 6px; flex-wrap: wrap; }
 
 /* Ledger table */
-.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+.table-wrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--line); border-radius: 8px; }
 table.ledger { width: 100%; border-collapse: collapse; font-size: 14px; }
 .ledger th {
   text-align: left; font-size: 11.5px; letter-spacing: 0.06em; text-transform: uppercase;
@@ -178,7 +179,7 @@ input, select, textarea {
 textarea { min-height: 70px; resize: vertical; }
 
 /* Modal + toast + footer */
-dialog { border: 1px solid var(--line); border-radius: 10px; padding: 20px; width: min(520px, 92vw); }
+dialog { border: 1px solid var(--line); border-radius: 10px; padding: 20px; width: min(520px, calc(100vw - 24px)); max-width: calc(100vw - 24px); }
 dialog h3 { margin-top: 0; font-family: var(--serif); font-size: 22px; }
 dialog .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 dialog label { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
@@ -208,12 +209,47 @@ footer {
   border-radius: 4px; padding: 2px 6px; margin-left: 6px;
 }
 
-/* Today: money received and paid work to pick up (private). */
+/* Start tab: public plan, live sites, archive, and private money/jobs. */
+#today-root, #today-root > [data-today-slot], .today-block { min-width: 0; max-width: 100%; }
 .today-block { border-top: 1px solid var(--line); padding: 16px 0 18px; }
 .today-block:first-child, .today-stale + .today-block { border-top: none; padding-top: 2px; }
+#today-root > [data-today-slot] > .today-block:first-child { border-top: 1px solid var(--line); padding-top: 16px; }
+#today-root > [data-today-slot="private-top"] > .today-block:first-child,
+#today-root > [data-today-slot="private-top"] > .today-stale + .today-block { border-top: none; padding-top: 2px; }
+.today-signin {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px 12px; flex-wrap: wrap; padding: 6px 0 12px;
+  font-size: 14px; color: var(--muted);
+}
 .today-head { display: flex; justify-content: space-between; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
 .today-block h2, .today-card h2 { font-family: var(--serif); font-size: 22px; line-height: 1.2; margin: 0; }
 .today-block h3 { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 16px 0 6px; }
+.today-block h3.plan-title {
+  font-family: var(--serif); font-size: 20px; letter-spacing: 0; text-transform: none;
+  color: var(--ink); line-height: 1.25; margin: 10px 0 4px; overflow-wrap: anywhere;
+}
+.plan-one-liner { margin: 0 0 8px; overflow-wrap: anywhere; }
+.plan-facts {
+  list-style: none; margin: 0 0 12px; padding: 0;
+  display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13.5px;
+}
+.plan-steps { margin: 8px 0 12px; padding-left: 20px; max-width: 52em; }
+.plan-steps li { margin: 5px 0; overflow-wrap: anywhere; }
+.plan-prose { margin: 4px 0 0; max-width: 52em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plan-sources, .source-list { list-style: none; margin: 4px 0 0; padding: 0; }
+.plan-sources li, .source-list li { padding: 3px 0; font-size: 14px; overflow-wrap: anywhere; }
+.plan-actions { margin: 12px 0 0; }
+.plan-steps a, .plan-prose a, .plan-sources a, .next-list a, .product-list a, .line-list a { color: var(--green); }
+.next-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.product-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px 12px; flex-wrap: wrap; }
+.product-row b { overflow-wrap: anywhere; }
+.product-checked { margin: 10px 0 0; font-size: 13px; }
+.archive-more { margin-top: 6px; }
+summary.archive-toggle {
+  cursor: pointer; color: var(--green); font-weight: 600; font-size: 14px;
+  padding: 6px 0; list-style: none; display: inline-flex; align-items: center;
+}
+summary.archive-toggle::-webkit-details-marker { display: none; }
 .today-lede { margin: 4px 0 10px; font-size: 13px; }
 .today-card { background: var(--wash); border: 1px solid var(--line); border-radius: 8px; padding: 16px; max-width: 36em; }
 .today-card p { margin: 8px 0 0; }
@@ -221,20 +257,23 @@ footer {
   background: var(--amber-wash); color: var(--amber); border-radius: 6px;
   padding: 8px 10px; margin: 0 0 10px; font-size: 13px;
 }
-.stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 8px; }
 .stat {
   display: flex; flex-direction: column; gap: 4px; background: #fff;
-  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-width: 0;
 }
 .stat-main { background: var(--green-wash); border-color: var(--green); }
 .stat-label { font-size: 12px; color: var(--muted); }
-.stat-value { font-family: var(--mono); font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stat-value { font-family: var(--mono); font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .by-source, .lead-list, .line-list { list-style: none; margin: 0; padding: 0; }
 .by-source li {
   display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 14px;
 }
 .money-table .evidence { min-width: 12em; overflow-wrap: anywhere; }
+.job-details { margin-top: 6px; }
+.job-details summary { cursor: pointer; color: var(--green); font-weight: 600; font-size: 13px; }
+.job-details p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .lead { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
 .lead-title { font-weight: 650; overflow-wrap: anywhere; }
 .lead-title a { color: var(--ink); }
@@ -244,10 +283,10 @@ footer {
 .lead-due.passed, .lead-error { color: var(--amber); }
 .lead-note { font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }
 .lead-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-.line-list li { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.line-list li { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; overflow-wrap: anywhere; }
 .link-btn {
   font: inherit; font-weight: 650; color: var(--green); background: none; border: none;
-  padding: 0; cursor: pointer; text-align: left; text-decoration: underline;
+  padding: 0; cursor: pointer; text-align: left; text-decoration: underline; overflow-wrap: anywhere;
 }
 .st-applied { background: var(--amber-wash); color: var(--amber); }
 .st-doing { background: #e4ecf7; color: #1d4e89; }
@@ -257,7 +296,9 @@ footer {
 @media (max-width: 760px) {
   .masthead-inner { padding: 16px 16px 12px; gap: 12px; }
   .masthead h1 { font-size: 22px; }
-  .lede { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .masthead-side { min-width: 0; max-width: 100%; }
+  .agent-pill { max-width: 100%; flex-wrap: wrap; }
+  .masthead-actions { flex-wrap: wrap; }
   .formula { display: none; }
   /* Four tabs outgrow a 360px phone: the tab row scrolls on its own, the
      page never does. */
@@ -268,4 +309,11 @@ footer {
      rank/title/status/score/$/mo/first-$ stay visible and the drawer keeps
      every meter. Desktop renders unchanged. */
   .ledger .meter-col { display: none; }
+  .money-table th, .money-table td { padding: 7px 6px; font-size: 13px; }
+  .money-table .evidence { min-width: 0; }
+  dialog .row { grid-template-columns: 1fr; }
+  #tab-today .btn, #tab-today .btn.small, #tab-today summary.archive-toggle, #tab-today .job-details summary {
+    min-height: 40px; display: inline-flex; align-items: center; justify-content: center;
+  }
+  #tab-today .link-btn { min-height: 40px; display: inline-flex; align-items: center; padding: 4px 0; }
 }

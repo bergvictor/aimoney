@@ -89,6 +89,135 @@ const CREDENTIALS = [
   [words("finance|financial|accountants?|accounting|cpa|cfa|actuar\\w*|auditors?|investment banking|private equity|equity research|tax|revisor\\w*|regnskap\\w*"), 3, "needs a finance background"],
   [words("ph\\.?d|physicists?|physics|chemists?|chemistry|biolog\\w*|biochem\\w*|neuroscien\\w*|genetic\\w*|ecolog\\w*|astronom\\w*|geolog\\w*|mathematicians?|materials science|stem|research scientists?|life, physical, and social science"), 3, "needs a science degree"],
 ];
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Trades outside software, data, automation and language work. Kept identical
+// to OTHER_PROFESSION_ALLOW / OTHER_PROFESSION_TERMS in scripts/push_cockpit.py.
+export const OTHER_PROFESSION_ALLOW = [
+  "software architect", "data architect", "solution architect", "solutions architect",
+  "cloud architect", "systems architect", "system architect", "enterprise architect",
+  "platform architect", "technical architect", "network architect", "application architect",
+  "integration architect", "ai architect", "ml architect", "it architect",
+];
+export const OTHER_PROFESSION_TERMS = [
+  "dermatologist", "dermatology", "physician", "physicians", "doctor", "doctors",
+  "nurse", "nurses", "nursing", "clinician", "clinicians", "clinical", "medical",
+  "medicine", "mental health", "therapist", "therapists", "therapy", "psychologist",
+  "psychologists", "psychiatrist", "psychiatrists", "psychiatry", "pharmacist",
+  "pharmacists", "pharmacy", "dentist", "dentists", "dental", "orthodontist",
+  "optometrist", "radiologist", "radiology", "oncologist", "oncology", "cardiologist",
+  "cardiology", "neurologist", "neurology", "pediatrician", "pediatricians",
+  "pediatric", "paediatric", "surgeon", "surgeons", "surgery", "anesthesiologist",
+  "gynecologist", "obstetrician", "midwife", "paramedic", "paramedics", "veterinarian",
+  "veterinarians", "veterinary", "dietitian", "nutritionist", "physiotherapist",
+  "physical therapist", "chiropractor", "pathologist", "urologist", "ophthalmologist",
+  "endocrinologist", "podiatrist", "audiologist", "speech pathologist",
+  "healthcare provider", "healthcare worker", "healthcare clinician",
+  "lege", "sykepleier", "sykepleiere", "tannlege",
+  "caregiver", "caregivers", "social worker", "social workers", "childcare",
+  "eldercare", "home care", "counselor", "counselors", "counsellor", "counsellors",
+  "caseworker", "hospice", "personal care", "foster care",
+  "lawyer", "lawyers", "attorney", "attorneys", "paralegal", "paralegals",
+  "litigator", "litigation", "legal", "law", "juris doctor", "barrister", "solicitor",
+  "notary", "judge", "magistrate", "advokat", "jurist", "patent attorney", "patent agent",
+  "accounting", "accountant", "accountants", "bookkeeper", "bookkeepers", "bookkeeping",
+  "quickbooks", "xero", "cpa", "cfa", "actuary", "actuarial", "auditor", "auditors",
+  "tax preparer", "tax specialist", "tax advisor", "tax accountant", "taxation",
+  "investment banking", "private equity", "equity research", "wealth management",
+  "financial advisor", "financial planner", "mortgage", "underwriter",
+  "claims adjuster", "revisor", "regnskapsfører", "regnskap",
+  "teacher", "teachers", "teaching", "professor", "professors", "lecturer", "lecturers",
+  "kindergarten", "elementary school", "high school", "middle school", "k-12",
+  "school counselor", "special education", "curriculum developer", "curriculum designer",
+  "classroom", "educator", "educators", "lærer",
+  "salon", "barber", "hairstylist", "hairdresser", "esthetician", "aesthetician",
+  "cosmetologist", "cosmetology", "makeup artist", "manicurist", "nail technician",
+  "massage therapist", "spa manager", "spa therapist", "front-desk", "front desk",
+  "receptionist", "concierge", "hotel manager", "housekeeper", "housekeeping",
+  "bartender", "barista", "waiter", "waitress", "sommelier", "flight attendant",
+  "travel agent", "event planner", "wedding planner", "florist", "frisør",
+  "chef", "chefs", "line cook", "prep cook", "sous chef", "head cook", "culinary",
+  "baker", "bakery", "pastry", "butcher", "restaurant manager", "restaurant server",
+  "restaurant staff", "food service", "catering", "caterer", "kitchen manager",
+  "food safety", "food scientist", "kokk",
+  "architect", "architectural", "building architecture", "interior architecture",
+  "landscape architecture", "interior visualization", "interior design",
+  "interior designer", "urban planner", "urban planning", "civil engineer",
+  "civil engineering", "structural engineer", "structural engineering",
+  "construction", "carpenter", "carpentry", "plumber", "plumbing", "electrician",
+  "bricklayer", "masonry", "roofer", "roofing", "welder", "welding", "hvac",
+  "machinist", "millwright", "surveyor", "surveying", "real estate", "realtor",
+  "property manager", "quantity surveyor", "site superintendent", "tømrer",
+  "rørlegger", "elektriker", "snekker", "byggeleder", "bygningsarkitekt",
+  "landskapsarkitekt", "interiørarkitekt",
+  "mechanic", "mechanics", "mechanical engineer", "mechanical engineering",
+  "automotive", "crash testing", "cfd", "meshing", "finite element", "fea",
+  "aerospace", "aeronautical", "avionics", "chemical engineer", "chemical engineering",
+  "petroleum engineer", "mining engineer", "nuclear engineer", "biomedical engineer",
+  "marine engineer", "metallurgy", "metallurgist", "geotechnical", "industrial engineer",
+  "manufacturing engineer", "cnc", "robotics hardware", "electromechanical",
+  "mechatronics", "mekaniker", "bilmekaniker",
+  "ic design", "rtl design", "rtl verification", "rtl & verification", "asic", "fpga",
+  "verilog", "systemverilog", "vhdl", "vlsi", "semiconductor", "semiconductors",
+  "pcb", "printed circuit", "embedded hardware", "analog design", "mixed-signal",
+  "rf engineer", "silicon verification", "microelectronics", "chip design",
+  "cobol", "fortran", "mainframe",
+  "3d artist", "3d product", "3d modeling", "3d modeler", "3d animation",
+  "visualization artist", "visualization specialist", "blender", "cad", "autocad",
+  "solidworks", "maya", "cinema 4d", "houdini", "editorial", "document designer",
+  "deck designer", "graphic designer", "graphic design", "visual designer",
+  "brand designer", "motion designer", "motion graphics", "illustrator",
+  "graphic illustration", "book illustration", "animator", "character animation",
+  "2d animation", "video editor", "video editing", "videographer", "photographer",
+  "photography", "photo editor", "art director", "creative director", "copywriter",
+  "copywriting", "journalist", "journalism", "screenwriter", "filmmaker", "film editor",
+  "fashion designer", "fashion design", "industrial designer", "packaging designer",
+  "instructional designer", "lighting designer", "jewelry designer", "floral designer",
+  "presentation designer", "sound designer", "voice actor", "voiceover", "voice-over",
+  "music", "music production", "musician", "musicians", "composer", "songwriter",
+  "audio engineer", "mixing engineer", "mastering engineer", "music producer",
+  "music theory", "vocalist", "singer", "dj", "orchestra", "pianist", "guitarist",
+  "violinist", "drummer",
+  "salesperson", "sales rep", "sales representative", "sales manager", "sales associate",
+  "sales executive", "sales specialist", "account executive", "business development rep",
+  "sdr", "bdr", "cold caller", "telemarketer", "marketer", "marketers",
+  "digital marketer", "marketing manager", "marketing specialist", "marketing coordinator",
+  "content marketer", "growth marketer", "email marketer", "brand manager",
+  "social media manager", "seo specialist", "media buyer", "recruiter", "recruiting",
+  "talent acquisition", "human resources", "hr manager", "hr generalist",
+  "customer support", "customer service", "call center", "retail sales",
+  "retail associate", "retail manager", "retail clerk", "cashier", "store manager",
+  "merchandiser", "warehouse worker", "warehouse associate", "warehouse manager",
+  "warehouse operator", "forklift", "truck driver", "delivery driver", "courier",
+  "salgsleder", "salgskonsulent", "selger", "selgere",
+  "intern", "internship", "internships", "apprentice", "apprenticeship",
+  "australian english", "british english", "canadian english", "indian english",
+  "irish english", "new zealand english", "south african english",
+  "singaporean english", "scottish english",
+];
+export const OWN_WORK_TERMS = [
+  "software engineer", "software engineers", "software developer", "software developers",
+  "web developer", "web developers", "app developer", "app developers",
+  "data scientist", "data scientists", "data engineer", "data engineers",
+  "data analyst", "data analysts", "analytics engineer", "analytics engineers",
+  "machine learning engineer", "machine learning engineers",
+  "ml engineer", "ml engineers", "ai engineer", "ai engineers",
+  "backend", "back-end", "frontend", "front-end",
+  "full-stack", "full stack", "fullstack", "devops",
+  "python", "typescript", "javascript",
+  "utvikler", "utviklere", "systemutvikler", "dataingeniør", "dataanalytiker",
+];
+const ENTRY_LEVEL_RE = words("intern|internship|internships|apprentice|apprenticeship");
+const OWN_WORK_RE = words(OWN_WORK_TERMS.map(escapeRegex).join("|"));
+const OTHER_PROFESSION_ALLOW_RE = new RegExp(`(?<![${LETTER}])(?:${OTHER_PROFESSION_ALLOW.map(escapeRegex).join("|")})(?![${LETTER}])`, "g");
+const OTHER_PROFESSION_RE = words(OTHER_PROFESSION_TERMS.map(escapeRegex).join("|"));
+export function isOtherProfession(text) {
+  const low = String(text || "").toLowerCase();
+  if (ENTRY_LEVEL_RE.test(low)) return true;
+  if (OWN_WORK_RE.test(low)) return false;
+  const clean = low.replace(OTHER_PROFESSION_ALLOW_RE, " ");
+  return OTHER_PROFESSION_RE.test(clean);
+}
+
 const FIELD = words("electrical|elektro\\w*|elkraft|mechanical|mekanisk\\w*|mekatronikk|hvac|cnc|welding|sveis\\w*|offshore|subsea|pipeline engineers?|plumb\\w*|warehouse|lager\\w*|logistikk|logistics|forklift|montør\\w*|energimontør\\w*|maskinarbeider\\w*|salg\\w*|selgere?|sales|instrument\\w*|inspection|inspeksjon\\w*|telecom engineers?");
 const CLEARANCE = words("sikkerhetsklarer\\w*|klarer(?:ing|es) til|security clearance|nato secret|hemmelig|clearance");
 const SENIOR = words("senior|principal|lead|leder|sjef|head of|director|direktør|manager|prosjektleder|delprosjektleder|arkitekt|architect");
@@ -155,6 +284,7 @@ export function leadFit(facts) {
   }
   if (kind === "labeling" || kind === "consulting" || kind === "gig") {
     for (const [re, max, why] of CREDENTIALS) if (max < cap && re.test(role)) { cap = max; capWhy = why; }
+    if (3 < cap && isOtherProfession(role)) { cap = 3; capWhy = "needs another profession"; }
   }
   if (kind === "consulting" && MANAGEMENT.test(role)) { cap = 3; capWhy = "requires a management background"; }
   if (kind === "labeling" && HARDWARE_REQUIREMENT.test(role)) { cap = 4; capWhy = "requires Mac hardware or macOS experience"; }
@@ -675,6 +805,12 @@ const REASSESS_SQL = `UPDATE leads SET
 const EXPIRE_SQL = `UPDATE leads SET status = 'expired', updated_at = ${NOW_SQL}
   WHERE source = ? AND status = 'new'
   AND (seen_at < strftime('%Y-%m-%dT%H:%M:%SZ','now', ?) OR (deadline != '' AND deadline < ?))`;
+// Leads pushed from outside LEAD_SOURCES have no collector pass of their own,
+// so every pass expires their stale new rows while leaving collector sources alone.
+const COLLECTED_SOURCES = Object.values(LEAD_SOURCES).map((s) => s.source);
+const EXPIRE_UNCOLLECTED_SQL = `UPDATE leads SET status = 'expired', updated_at = ${NOW_SQL}
+  WHERE source NOT IN (${COLLECTED_SOURCES.map(() => "?").join(",")}) AND status = 'new'
+  AND (seen_at < strftime('%Y-%m-%dT%H:%M:%SZ','now', ?) OR (deadline != '' AND deadline < ?))`;
 
 // Fit >= 6, a deadline not yet passed, one row per external id, then the
 // best 30 by the Today ranking (expected USD per hour times fit).
@@ -770,7 +906,10 @@ export async function collectLeads(env, trigger, sources, opts = {}) {
         reassess.push(env.DB.prepare(REASSESS_SQL).bind(l.fit, l.fit, l.fit, l.fit_note, l.deadline, l.pay_text, l.pay_usd, l.hourly_usd, l.hours, l.source, l.external_id));
       }
     }
-    const expiries = results.filter((r) => r.answered && !r.failed && !r.detailsFailed).map((r) => env.DB.prepare(EXPIRE_SQL).bind(r.source, `-${EXPIRE_DAYS} days`, today));
+    const expiries = [
+      ...results.filter((r) => r.answered && !r.failed && !r.detailsFailed).map((r) => env.DB.prepare(EXPIRE_SQL).bind(r.source, `-${EXPIRE_DAYS} days`, today)),
+      env.DB.prepare(EXPIRE_UNCOLLECTED_SQL).bind(...COLLECTED_SOURCES, `-${EXPIRE_DAYS} days`, today),
+    ];
     if (writes.length || reassess.length || expiries.length) {
       // A batch is all or nothing, so a failure means no lead was written.
       const res = await env.DB.batch([count(), ...writes, ...reassess, ...expiries, count()])

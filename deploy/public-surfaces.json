@@ -35,6 +35,7 @@
     "revision_path": "/release.json",
     "sites": ["https://aimoney.pages.dev"],
     "api_health": "https://aimoney.pages.dev/api/health",
+    "api_products": "https://aimoney.pages.dev/api/products",
     "api_priority": "https://aimoney.pages.dev/api/opportunities",
     "api_runs": "https://aimoney.pages.dev/api/runs",
     "worker_status": "https://aimoney-research.levitinvlad.workers.dev/",

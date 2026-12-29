@@ -10,6 +10,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { onRequest } from "./[[path]].js";
+import * as productsMod from "../lib/products.js";
+const { PRODUCTS, checkProducts, getProductsCached, _resetProductsCacheForTests } = productsMod;
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCHEMA = readFileSync(join(ROOT, "d1/schema.sql"), "utf8");
@@ -78,6 +80,178 @@ describe("cockpit routes are private", () => {
   });
 });
 
+describe("GET /api/products and functions/lib/products.js", () => {
+  let realFetch;
+  beforeEach(() => { realFetch = globalThis.fetch; _resetProductsCacheForTests(); });
+  afterEach(() => { globalThis.fetch = realFetch; _resetProductsCacheForTests(); });
+
+  it("exports no onRequest handler and pins the fixed 13 products in earn and demo groups", () => {
+    const badExports = Object.keys(productsMod).filter((k) => /^onRequest/i.test(k));
+    assert.deepEqual(badExports, [], "files under functions/lib must not export onRequest*");
+    assert.equal(PRODUCTS.length, 13);
+    assert.equal(PRODUCTS.filter((p) => p.group === "earn").length, 9);
+    assert.equal(PRODUCTS.filter((p) => p.group === "demo").length, 4);
+    assert.deepEqual(PRODUCTS.map((p) => p.id), [
+      "apify", "storewatch", "angle-lab", "csv-compare", "tender-radar",
+      "global-data", "nordic-data", "fakturaflyt", "vimplement",
+      "free-checks", "bookingflyt", "styringsdata", "vinvest",
+    ]);
+  });
+
+  it("classifies 200, 301-to-200, 403, 404, 500, timeout, cancels bodies, caps concurrency at 6, and reads Apify stats", async () => {
+    const sample = [
+      { id: "p200", name: "Ok", url: "https://ok.test/", group: "earn", text: "ok" },
+      { id: "p301", name: "Redir", url: "https://redir.test/", group: "earn", text: "redir" },
+      { id: "p403", name: "Block", url: "https://block.test/", group: "earn", text: "block" },
+      { id: "p404", name: "Miss", url: "https://miss.test/", group: "demo", text: "miss" },
+      { id: "p500", name: "Err", url: "https://err.test/", group: "demo", text: "err" },
+      { id: "ptime", name: "Slow", url: "https://slow.test/", group: "demo", text: "slow" },
+      { id: "p7", name: "Extra1", url: "https://extra1.test/", group: "demo", text: "e1" },
+      { id: "p8", name: "Extra2", url: "https://extra2.test/", group: "demo", text: "e2" },
+    ];
+    let active = 0;
+    let maxActive = 0;
+    let cancelled = 0;
+    const redirects = [];
+    const makeRes = (status) => ({
+      status,
+      ok: status >= 200 && status < 300,
+      body: { cancel: async () => { cancelled++; } },
+      async json() { throw new Error("product body must not be read"); },
+    });
+    const fetchStub = async (url, init = {}) => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      try {
+        const u = String(url);
+        if (u.startsWith("https://api.apify.com/")) {
+          await new Promise((r) => setTimeout(r, 5));
+          return new Response(JSON.stringify({
+            data: {
+              total: 22,
+              items: [
+                { stats: { totalUsers30Days: 5 } },
+                { stats: { totalUsers30Days: 0 } },
+                { stats: { totalUsers30Days: 1 } },
+              ],
+            },
+          }), { status: 200 });
+        }
+        redirects.push(init.redirect);
+        if (u === "https://slow.test/") {
+          return await new Promise((_, reject) => {
+            if (init.signal) init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+          });
+        }
+        await new Promise((r) => setTimeout(r, 5));
+        if (u === "https://ok.test/") return makeRes(200);
+        if (u === "https://redir.test/") return makeRes(init.redirect === "follow" ? 200 : 301);
+        if (u === "https://block.test/") return makeRes(403);
+        if (u === "https://miss.test/") return makeRes(404);
+        if (u === "https://err.test/") return makeRes(500);
+        return makeRes(200);
+      } finally {
+        active--;
+      }
+    };
+    const ts = Date.parse("2026-12-29T10:00:00Z");
+    const out = await checkProducts(sample, fetchStub, ts, { timeoutMs: 30 });
+    assert.equal(out.checked_at, "2026-12-29T10:00:00.000Z");
+    assert.ok(maxActive <= 6, `concurrency exceeded 6: ${maxActive}`);
+    assert.ok(redirects.every((r) => r === "follow"), "product checks must follow redirects");
+    assert.equal(cancelled, 7, "non-timeout product responses must cancel their bodies");
+    const byId = Object.fromEntries(out.products.map((p) => [p.id, p.state]));
+    assert.deepEqual(byId, {
+      p200: "up", p301: "up", p403: "unknown", p404: "down", p500: "down", ptime: "down", p7: "up", p8: "up",
+    });
+    assert.deepEqual(out.apify, { tools: 22, tools_used_30d: 2 });
+  });
+
+  it("returns apify: null on Apify errors and classifies 401/429 as unknown and 410 as down", async () => {
+    const sample = [
+      { id: "p401", name: "Auth", url: "https://a.test/", group: "earn", text: "a" },
+      { id: "p429", name: "Rate", url: "https://b.test/", group: "earn", text: "b" },
+      { id: "p410", name: "Gone", url: "https://c.test/", group: "earn", text: "c" },
+    ];
+    const fetchStub = async (url) => {
+      const u = String(url);
+      if (u.startsWith("https://api.apify.com/")) return new Response("bad", { status: 500 });
+      if (u === "https://a.test/") return new Response("", { status: 401 });
+      if (u === "https://b.test/") return new Response("", { status: 429 });
+      return new Response("", { status: 410 });
+    };
+    const out = await checkProducts(sample, fetchStub, Date.parse("2026-12-29T10:00:00Z"));
+    assert.deepEqual(out.products.map((p) => p.state), ["unknown", "unknown", "down"]);
+    assert.equal(out.apify, null);
+  });
+
+  it("caches healthy checks for 15 minutes, all-unhealthy for 1 minute, deduplicates concurrent callers, and ignores request params", async () => {
+    let clock = Date.parse("2026-12-29T10:00:00Z");
+    let fetchCalls = 0;
+    let mode = "up";
+    const seenUrls = [];
+    const cacheStore = new Map();
+    const fakeCache = {
+      async match(req) { const hit = cacheStore.get(req.url); return hit ? hit.clone() : undefined; },
+      async put(req, res) { cacheStore.set(req.url, res.clone()); },
+    };
+    const fetchStub = async (url) => {
+      fetchCalls++;
+      seenUrls.push(String(url));
+      await new Promise((r) => setTimeout(r, 15));
+      if (String(url).startsWith("https://api.apify.com/")) {
+        return new Response(JSON.stringify({ data: { total: 5, items: [{ stats: { totalUsers30Days: 1 } }] } }), { status: 200 });
+      }
+      return new Response("", { status: mode === "up" ? 200 : 503 });
+    };
+    // Two simultaneous visitors trigger only one check round (13 products + 1 Apify = 14 fetches).
+    const [a, b] = await Promise.all([
+      getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache }),
+      getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache }),
+    ]);
+    assert.equal(fetchCalls, 14, "concurrent visitors must share one check round");
+    assert.deepEqual(a, b);
+    assert.equal(cacheStore.size, 1, "cache uses one fixed synthetic URL");
+    assert.ok([...cacheStore.keys()][0].startsWith("https://aimoney.pages.dev/"), "cache key stays on request origin");
+
+    // 14 minutes later: still served from memory cache.
+    clock += 14 * 60 * 1000;
+    await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache });
+    assert.equal(fetchCalls, 14, "15-minute memory cache must serve within window");
+
+    // 16 minutes later: expires and re-checks; simulate all sites down (1-minute cache rule).
+    mode = "down";
+    clock += 2 * 60 * 1000;
+    const downRes = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache });
+    assert.equal(fetchCalls, 28);
+    assert.ok(downRes.products.every((p) => p.state === "down"));
+    const cachedHdr = [...cacheStore.values()][0].headers.get("cache-control");
+    assert.equal(cachedHdr, "public, max-age=60", "all-down answer must cache for 1 minute at most");
+
+    // 30 seconds later: still cached; 61 seconds later: re-checks!
+    clock += 30 * 1000;
+    await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache });
+    assert.equal(fetchCalls, 28, "all-down answer still cached within 1 minute");
+    mode = "up";
+    clock += 31 * 1000;
+    const recovered = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache });
+    assert.equal(fetchCalls, 42, "all-down answer must expire after 1 minute");
+    assert.ok(recovered.products.every((p) => p.state === "up"));
+
+    // Public API route: ignores query params, rejects POST, responds with no-store.
+    _resetProductsCacheForTests();
+    seenUrls.length = 0;
+    globalThis.fetch = fetchStub;
+    const r = await call(makeD1(), "products?url=https://evil.test/ssrf&host=127.0.0.1");
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("cache-control"), "no-store");
+    assert.equal(r.body.products.length, 13);
+    assert.ok(seenUrls.every((u) => !u.includes("evil.test") && !u.includes("127.0.0.1")), "request parameters must never influence fetched URLs");
+    const postRes = await call(makeD1(), "products", { method: "POST", token: "secret", body: {} });
+    assert.equal(postRes.status, 404, "POST /api/products must not be allowed");
+  });
+});
+
 describe("leads", () => {
   it("upserts a batch, rejects bad rows by index and ranks by expected $/h times fit", async () => {
     const DB = makeD1();
@@ -126,15 +300,15 @@ describe("leads", () => {
 });
 
 describe("money ledger", () => {
-  const mercor = { source: "mercor", amount_cents: 149186, occurred_at: "2026-08-19", evidence: "Mercor payout mail 19 Aug 2026" };
+  const sample = { source: "example", amount_cents: 123456, occurred_at: "2026-01-15", evidence: "Invented receipt 1" };
 
   it("counts only receipt-backed money and ignores repeats", async () => {
     const DB = makeD1();
-    const first = await call(DB, "money", { method: "POST", token: "secret", body: { events: [mercor, { source: "x", amount_cents: 100, occurred_at: "2026-10-01" }] } });
+    const first = await call(DB, "money", { method: "POST", token: "secret", body: { events: [sample, { source: "x", amount_cents: 100, occurred_at: "2026-10-01" }] } });
     assert.equal(first.status, 200);
     assert.equal(first.body.inserted, 1);
     assert.match(first.body.rejected[0].error, /evidence/);
-    const again = await call(DB, "money", { method: "POST", token: "secret", body: mercor });
+    const again = await call(DB, "money", { method: "POST", token: "secret", body: sample });
     assert.deepEqual(again.body, { inserted: 0, duplicates: 1, rejected: [] });
     assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM money_events").get().n, 1);
   });
@@ -162,15 +336,20 @@ describe("money ledger", () => {
 });
 
 describe("today summary", () => {
-  it("brings money, ranked new leads, work in progress, product lines and the last collector run", async () => {
+  it("brings money, ranked new leads, work in progress, product lines, collector and per-source last_seen", async () => {
     const DB = makeD1();
     await call(DB, "leads", { method: "POST", token: "secret", body: { leads: [
       lead(),
       lead({ source: "respondent", kind: "study", title: "60 min interview", url: "https://app.respondent.io/p/1", pay_text: "$150 for 60 minutes", fit: 8 }),
       lead({ source: "doffin", kind: "consulting", title: "Power BI rammeavtale", url: "https://doffin.no/notices/1", pay_text: "", fit: 6 }),
+      lead({ source: "dataannotation", kind: "labeling", title: "Old expired role", url: "https://app.dataannotation.tech/1", pay_text: "$40/hr", fit: 8 }),
     ] } });
     await call(DB, "leads/2", { method: "PATCH", token: "secret", body: { eligibility: "confirmed" } });
     await call(DB, "leads/3", { method: "PATCH", token: "secret", body: { status: "applied" } });
+    DB.sql.exec(`UPDATE leads SET seen_at = '2026-12-28T10:00:00Z' WHERE source = 'respondent'`);
+    DB.sql.exec(`UPDATE leads SET seen_at = '2026-12-27T10:00:00Z' WHERE source = 'github-bounty'`);
+    DB.sql.exec(`UPDATE leads SET seen_at = '2026-12-26T10:00:00Z' WHERE source = 'doffin'`);
+    DB.sql.exec(`UPDATE leads SET status = 'expired', seen_at = '2026-11-13T10:00:00Z' WHERE source = 'dataannotation'`);
     DB.sql.exec(`INSERT INTO opportunities (slug, title, status) VALUES ('csv-compare', 'CSV Compare', 'testing'), ('idea', 'Idea', 'backlog')`);
     DB.sql.exec(`INSERT INTO agent_runs (agent, trigger, status, added) VALUES ('leads-v1', 'cron', 'ok', 3)`);
     const r = await call(DB, "today", { token: "secret" });
@@ -180,7 +359,34 @@ describe("today summary", () => {
     assert.deepEqual(r.body.lead_counts, { new: 2, applied: 1 });
     assert.deepEqual(r.body.lines.map((l) => l.slug), ["csv-compare"]);
     assert.equal(r.body.collector.added, 3);
+    assert.deepEqual(r.body.sources, [
+      { source: "respondent", last_seen: "2026-12-28T10:00:00Z" },
+      { source: "github-bounty", last_seen: "2026-12-27T10:00:00Z" },
+      { source: "doffin", last_seen: "2026-12-26T10:00:00Z" },
+      { source: "dataannotation", last_seen: "2026-11-13T10:00:00Z" },
+    ]);
     assert.ok(r.body.money && r.body.money.this_month);
+  });
+
+  it("deduplicates same source and title ignoring (Part time), keeping the highest score and preserving different sources", async () => {
+    const DB = makeD1();
+    await call(DB, "leads", { method: "POST", token: "secret", body: { leads: [
+      lead({ source: "mercor", kind: "labeling", title: "Software Engineer - AI Code Evaluation", url: "https://work.mercor.com/jobs/a", pay_text: "$50/hr", fit: 8 }),
+      lead({ source: "mercor", kind: "labeling", title: "Software Engineer - AI Code Evaluation (Part time)", url: "https://work.mercor.com/jobs/b", pay_text: "$80/hr", fit: 9 }),
+      lead({ source: "mercor", kind: "labeling", title: "Norwegian Specialist", url: "https://work.mercor.com/jobs/c", pay_text: "$40/hr", fit: 8 }),
+      lead({ source: "mercor", kind: "labeling", title: "Norwegian Specialist", url: "https://work.mercor.com/jobs/d", pay_text: "$70/hr", fit: 8 }),
+      lead({ source: "braintrust", kind: "labeling", title: "Software Engineer - AI Code Evaluation", url: "https://app.usebraintrust.com/jobs/1", pay_text: "$60/hr", fit: 8 }),
+    ] } });
+    const r = await call(DB, "today", { token: "secret" });
+    assert.equal(r.status, 200);
+    assert.deepEqual(
+      r.body.leads.map((l) => [l.source, l.url, l.score]),
+      [
+        ["mercor", "https://work.mercor.com/jobs/b", 72],
+        ["mercor", "https://work.mercor.com/jobs/d", 56],
+        ["braintrust", "https://app.usebraintrust.com/jobs/1", 48],
+      ]
+    );
   });
 });
 
@@ -249,9 +455,9 @@ describe("legacy money receipts", () => {
   it("recognizes an old evidence-derived fallback key without adding money again", async () => {
     const DB = makeD1();
     DB.sql.prepare("INSERT INTO money_events (source, occurred_at, kind, amount_cents, currency, evidence, external_id) VALUES (?,?,?,?,?,?,?)").run(
-      "mercor", "2026-08-19T00:00:00Z", "income", 149186, "USD", "Old payout receipt", "2026-08-19T00:00:00Z|149186|USD|Old payout receipt"
+      "example", "2026-01-15T00:00:00Z", "income", 123456, "USD", "Invented receipt 1", "2026-01-15T00:00:00Z|123456|USD|Invented receipt 1"
     );
-    const r = await call(DB, "money", { method: "POST", token: "secret", body: { source: "mercor", amount_cents: 149186, occurred_at: "2026-08-19", evidence: "Payout receipt with clearer wording" } });
+    const r = await call(DB, "money", { method: "POST", token: "secret", body: { source: "example", amount_cents: 123456, occurred_at: "2026-01-15", evidence: "Invented receipt 1 with clearer wording" } });
     assert.equal(r.body.inserted, 0);
     assert.equal(r.body.duplicates, 1);
     assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM money_events").get().n, 1);

@@ -112,8 +112,8 @@ export function parseAmount(raw, k) {
 const NUM = String.raw`\d{1,3}(?:[ ,. ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?`;
 const CUR = String.raw`US\$|\$|USD|£|GBP|€|EUR|NOK|kr\.?`;
 const HOURLY = String.raw`\s*(?:\/\s*|per\s+|pr\.?\s*|an?\s+)(?:hours?|hrs?|h|timen?|t)\b`;
-const MONEY_BEFORE = new RegExp(`(${CUR})\\s?(${NUM})(\\s?[kK]\\b)?(?:\\s*(?:-|–|to)\\s*(?:${CUR})?\\s?(${NUM})(\\s?[kK]\\b)?)?(${HOURLY})?`, "gi");
-const MONEY_AFTER = new RegExp(`(?<![\\w$£€.,])(${NUM})(\\s?[kK]\\b)?(?:\\s*(?:-|–|to)\\s*(${NUM})(\\s?[kK]\\b)?)?\\s?(${CUR})(?![a-z])(${HOURLY})?`, "gi");
+const MONEY_BEFORE = new RegExp(`(${CUR})\\s?(${NUM})(\\s?[kK]\\b)?(?:\\s*(?:-|–|to)\\s*(?:${CUR})?\\s?(${NUM})(\\s?[kK]\\b)?)?\\+?(${HOURLY})?`, "gi");
+const MONEY_AFTER = new RegExp(`(?<![\\w$£€.,])(${NUM})(\\s?[kK]\\b)?(?:\\s*(?:-|–|to)\\s*(${NUM})(\\s?[kK]\\b)?)?\\+?\\s?(${CUR})(?![a-z])\\+?(${HOURLY})?`, "gi");
 
 // Pay text comes in every shape: "$40-60/hr", "USD 1,200", "£9.00/hr",
 // "kr 950 per time", "$5k bounty", "$150 for 60 minutes". Returns whole USD

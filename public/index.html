@@ -15,22 +15,22 @@
     <div>
       <p class="brand"><svg class="brand-mark" width="18" height="18" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#0d6b3f"/><text x="16" y="23.5" text-anchor="middle" font-family="system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="21" font-weight="700" fill="#ffffff">$</text></svg><span>AIMoney Lab</span></p>
       <h1>Every way to make money with AI, ranked.</h1>
-      <p class="lede">Today shows the money that came in and the paid work to pick up next. The other tabs rank, test and kill ideas.</p>
+      <p class="lede">Start with the plan. Below it you see what is online and what did not work.</p>
     </div>
     <div class="masthead-side">
-      <span class="agent-pill" id="today-collector-status">collector: sign in</span>
+      <span class="agent-pill hidden" id="today-collector-status"></span>
       <div class="agent-pill hidden" id="agent-pill" title="Latest research run — click for the review queue" role="button" tabindex="0" data-review-jump="1">
         <span class="dot" id="agent-dot"></span>
         <span id="agent-text">agent: …</span>
       </div>
       <div class="masthead-actions">
         <button id="btn-run" class="btn ghost hidden" type="button">Run idea triage now</button>
-        <button id="btn-admin" class="btn" type="button">Admin</button>
+        <button id="btn-admin" class="btn" type="button">Sign in</button>
       </div>
     </div>
   </div>
   <nav class="tabs" aria-label="Sections">
-    <button class="tab active" data-tab="today" type="button">Today</button>
+    <button class="tab active" data-tab="today" type="button">Start</button>
     <button class="tab" data-tab="priority" type="button">Priority list</button>
     <button class="tab" data-tab="experiments" type="button">Experiments <span class="count" id="exp-count"></span></button>
     <button class="tab" data-tab="research" type="button">Research log</button>
@@ -40,8 +40,8 @@
 
 <main>
   <div id="api-errors" class="error-banner hidden" role="alert"></div>
-  <section id="tab-today" class="tabpanel" aria-label="Today">
-    <div id="today-root"><p class="muted">Loading Today…</p></div>
+  <section id="tab-today" class="tabpanel" aria-label="Start">
+    <div id="today-root"><p class="muted">Loading...</p></div>
   </section>
 
   <section id="tab-priority" class="tabpanel hidden">
@@ -119,7 +119,7 @@
 <div id="toast" class="toast hidden" role="status"></div>
 
 <footer>
-  <span>AIMoney Lab · scores recompute on every write · killed ideas stay listed with post-mortems</span>
+  <span>AIMoney Lab · stopped ideas stay listed with the reason</span>
   <span class="mono muted" id="rev"></span>
 </footer>
 <script src="/app.js" defer></script>

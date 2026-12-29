@@ -1,33 +1,35 @@
 # Owner actions (one page)
 
-What only Victor can do. Everything else (collecting leads, recording money
-from receipts, ranking, deploying) runs without him. Dashboard:
-`https://aimoney.pages.dev`, which opens on the Today tab.
+What only the owner can do. Everything else (searching for jobs, recording
+money from receipts, ranking, deploying) runs automatically or from the laptop.
+Dashboard: `https://aimoney.pages.dev`, which opens on the **Start** tab.
 
-## 1. Enter the admin token once per browser
+## 1. Sign in once per browser for private money and jobs
 
-Today shows your money and where you apply, so it is private. Press **Admin**
-(or **Enter admin token** on Today) and paste the `ADMIN_TOKEN` value from
-`C:/coding-projects/business-apps/aimoney/.dev.vars`. That file stays on this
-laptop and is never committed. The browser keeps the token, so this is a
-one-time step; on the phone, type it in its browser the same way. Never send
-the token by mail or chat.
+The public plan, live sites and paused or stopped ideas show right away. Your
+money and open jobs are private. Press **Sign in** (or **Admin**) and paste the
+`ADMIN_TOKEN` value from `C:/coding-projects/business-apps/aimoney/.dev.vars`.
+That file stays on this laptop and is never committed. The browser keeps the
+token, so this is a one-time step; on the phone, type it in its browser the
+same way. Never send the token by mail or chat.
 
-If Today says the token was refused (401), or the daily report says the cockpit
-push got HTTP 401, the copy in `.dev.vars` no longer matches the live one. Ask
-Claude to rotate it (Pages, worker and `.dev.vars` together), then enter the
-new one.
+If Start says the saved token no longer works, or the daily report says the
+cockpit push got HTTP 401, the copy in `.dev.vars` no longer matches the live
+one. Rotate it (Pages, worker and `.dev.vars` together), then sign in again.
 
-## 2. Check Today every day (two minutes)
+## 2. Check Start every day (two minutes)
 
 - **Money received**: this month, last month and all time, by source. Only
   money with a receipt counts. The daily income loop records payouts from your
   mail and Lemon Squeezy sales by itself. If money lands where it cannot see,
   for example a bank transfer from a consulting client, press **Record money**
   and name the receipt (invoice number or bank reference).
-- **Paid work to pick up**: best first, with pay as the listing states it and
-  a link. The loop's daily report in Claude leads with the same money line and
-  the top 5.
+- **Open paid work**: best first, with pay as the listing states it and a link.
+  The loop's daily report leads with the same money line and the top 5.
+- **Do this first**, **What is online**, and **Job search**: the top plan sits
+  below your open work, followed by live site checks and the last-seen date for
+  each job source. Old listings from sources outside the scheduled collectors
+  expire after 14 days by themselves.
 
 ## 3. Apply to the top leads yourself
 
@@ -73,8 +75,12 @@ the value when wrangler asks. Never put a key in a chat, a file or the repo.
 
 ## What you never need to do
 
-- Run scripts, deploy, or touch D1 and Cloudflare: Claude does that, with your
-  OK where it matters.
+- Run scripts, deploy, or touch D1 and Cloudflare: GitHub Actions runs tests
+  in `.github/workflows/tests.yml` on every push to `master` and pull request
+  with read-only permissions and no secrets, while
+  `.github/workflows/deploy-worker.yml` watches only worker and D1 changes and
+  prints a notice when secrets are absent because publishing runs from the
+  laptop with `deploy/cockpit-delivery.mjs`.
 - Type in money the loop already sees (payouts in your mail, Lemon Squeezy
   sales), or any amount without a receipt.
 - Look for leads on Mercor, Alignerr, User Interviews, GitHub bounties, Kons

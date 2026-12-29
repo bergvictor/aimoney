@@ -313,6 +313,146 @@ _SKILLS = {
 _CODING = re.compile(r"\bcod(?:e|ing|er)\b|software|program|python|\bstem\b|math|engineer", re.I)
 _NORWAY = re.compile(r"norw|norge|norsk|oslo|remote", re.I)
 
+# Trades outside software, data, automation and language work. Kept identical
+# to OTHER_PROFESSION_ALLOW / OTHER_PROFESSION_TERMS in worker/src/leads.js.
+OTHER_PROFESSION_ALLOW = (
+    "software architect", "data architect", "solution architect", "solutions architect",
+    "cloud architect", "systems architect", "system architect", "enterprise architect",
+    "platform architect", "technical architect", "network architect", "application architect",
+    "integration architect", "ai architect", "ml architect", "it architect",
+)
+OTHER_PROFESSION_TERMS = (
+    "dermatologist", "dermatology", "physician", "physicians", "doctor", "doctors",
+    "nurse", "nurses", "nursing", "clinician", "clinicians", "clinical", "medical",
+    "medicine", "mental health", "therapist", "therapists", "therapy", "psychologist",
+    "psychologists", "psychiatrist", "psychiatrists", "psychiatry", "pharmacist",
+    "pharmacists", "pharmacy", "dentist", "dentists", "dental", "orthodontist",
+    "optometrist", "radiologist", "radiology", "oncologist", "oncology", "cardiologist",
+    "cardiology", "neurologist", "neurology", "pediatrician", "pediatricians",
+    "pediatric", "paediatric", "surgeon", "surgeons", "surgery", "anesthesiologist",
+    "gynecologist", "obstetrician", "midwife", "paramedic", "paramedics", "veterinarian",
+    "veterinarians", "veterinary", "dietitian", "nutritionist", "physiotherapist",
+    "physical therapist", "chiropractor", "pathologist", "urologist", "ophthalmologist",
+    "endocrinologist", "podiatrist", "audiologist", "speech pathologist",
+    "healthcare provider", "healthcare worker", "healthcare clinician",
+    "lege", "sykepleier", "sykepleiere", "tannlege",
+    "caregiver", "caregivers", "social worker", "social workers", "childcare",
+    "eldercare", "home care", "counselor", "counselors", "counsellor", "counsellors",
+    "caseworker", "hospice", "personal care", "foster care",
+    "lawyer", "lawyers", "attorney", "attorneys", "paralegal", "paralegals",
+    "litigator", "litigation", "legal", "law", "juris doctor", "barrister", "solicitor",
+    "notary", "judge", "magistrate", "advokat", "jurist", "patent attorney", "patent agent",
+    "accounting", "accountant", "accountants", "bookkeeper", "bookkeepers", "bookkeeping",
+    "quickbooks", "xero", "cpa", "cfa", "actuary", "actuarial", "auditor", "auditors",
+    "tax preparer", "tax specialist", "tax advisor", "tax accountant", "taxation",
+    "investment banking", "private equity", "equity research", "wealth management",
+    "financial advisor", "financial planner", "mortgage", "underwriter",
+    "claims adjuster", "revisor", "regnskapsfører", "regnskap",
+    "teacher", "teachers", "teaching", "professor", "professors", "lecturer", "lecturers",
+    "kindergarten", "elementary school", "high school", "middle school", "k-12",
+    "school counselor", "special education", "curriculum developer", "curriculum designer",
+    "classroom", "educator", "educators", "lærer",
+    "salon", "barber", "hairstylist", "hairdresser", "esthetician", "aesthetician",
+    "cosmetologist", "cosmetology", "makeup artist", "manicurist", "nail technician",
+    "massage therapist", "spa manager", "spa therapist", "front-desk", "front desk",
+    "receptionist", "concierge", "hotel manager", "housekeeper", "housekeeping",
+    "bartender", "barista", "waiter", "waitress", "sommelier", "flight attendant",
+    "travel agent", "event planner", "wedding planner", "florist", "frisør",
+    "chef", "chefs", "line cook", "prep cook", "sous chef", "head cook", "culinary",
+    "baker", "bakery", "pastry", "butcher", "restaurant manager", "restaurant server",
+    "restaurant staff", "food service", "catering", "caterer", "kitchen manager",
+    "food safety", "food scientist", "kokk",
+    "architect", "architectural", "building architecture", "interior architecture",
+    "landscape architecture", "interior visualization", "interior design",
+    "interior designer", "urban planner", "urban planning", "civil engineer",
+    "civil engineering", "structural engineer", "structural engineering",
+    "construction", "carpenter", "carpentry", "plumber", "plumbing", "electrician",
+    "bricklayer", "masonry", "roofer", "roofing", "welder", "welding", "hvac",
+    "machinist", "millwright", "surveyor", "surveying", "real estate", "realtor",
+    "property manager", "quantity surveyor", "site superintendent", "tømrer",
+    "rørlegger", "elektriker", "snekker", "byggeleder", "bygningsarkitekt",
+    "landskapsarkitekt", "interiørarkitekt",
+    "mechanic", "mechanics", "mechanical engineer", "mechanical engineering",
+    "automotive", "crash testing", "cfd", "meshing", "finite element", "fea",
+    "aerospace", "aeronautical", "avionics", "chemical engineer", "chemical engineering",
+    "petroleum engineer", "mining engineer", "nuclear engineer", "biomedical engineer",
+    "marine engineer", "metallurgy", "metallurgist", "geotechnical", "industrial engineer",
+    "manufacturing engineer", "cnc", "robotics hardware", "electromechanical",
+    "mechatronics", "mekaniker", "bilmekaniker",
+    "ic design", "rtl design", "rtl verification", "rtl & verification", "asic", "fpga",
+    "verilog", "systemverilog", "vhdl", "vlsi", "semiconductor", "semiconductors",
+    "pcb", "printed circuit", "embedded hardware", "analog design", "mixed-signal",
+    "rf engineer", "silicon verification", "microelectronics", "chip design",
+    "cobol", "fortran", "mainframe",
+    "3d artist", "3d product", "3d modeling", "3d modeler", "3d animation",
+    "visualization artist", "visualization specialist", "blender", "cad", "autocad",
+    "solidworks", "maya", "cinema 4d", "houdini", "editorial", "document designer",
+    "deck designer", "graphic designer", "graphic design", "visual designer",
+    "brand designer", "motion designer", "motion graphics", "illustrator",
+    "graphic illustration", "book illustration", "animator", "character animation",
+    "2d animation", "video editor", "video editing", "videographer", "photographer",
+    "photography", "photo editor", "art director", "creative director", "copywriter",
+    "copywriting", "journalist", "journalism", "screenwriter", "filmmaker", "film editor",
+    "fashion designer", "fashion design", "industrial designer", "packaging designer",
+    "instructional designer", "lighting designer", "jewelry designer", "floral designer",
+    "presentation designer", "sound designer", "voice actor", "voiceover", "voice-over",
+    "music", "music production", "musician", "musicians", "composer", "songwriter",
+    "audio engineer", "mixing engineer", "mastering engineer", "music producer",
+    "music theory", "vocalist", "singer", "dj", "orchestra", "pianist", "guitarist",
+    "violinist", "drummer",
+    "salesperson", "sales rep", "sales representative", "sales manager", "sales associate",
+    "sales executive", "sales specialist", "account executive", "business development rep",
+    "sdr", "bdr", "cold caller", "telemarketer", "marketer", "marketers",
+    "digital marketer", "marketing manager", "marketing specialist", "marketing coordinator",
+    "content marketer", "growth marketer", "email marketer", "brand manager",
+    "social media manager", "seo specialist", "media buyer", "recruiter", "recruiting",
+    "talent acquisition", "human resources", "hr manager", "hr generalist",
+    "customer support", "customer service", "call center", "retail sales",
+    "retail associate", "retail manager", "retail clerk", "cashier", "store manager",
+    "merchandiser", "warehouse worker", "warehouse associate", "warehouse manager",
+    "warehouse operator", "forklift", "truck driver", "delivery driver", "courier",
+    "salgsleder", "salgskonsulent", "selger", "selgere",
+    "intern", "internship", "internships", "apprentice", "apprenticeship",
+    "australian english", "british english", "canadian english", "indian english",
+    "irish english", "new zealand english", "south african english",
+    "singaporean english", "scottish english",
+)
+OWN_WORK_TERMS = (
+    "software engineer", "software engineers", "software developer", "software developers",
+    "web developer", "web developers", "app developer", "app developers",
+    "data scientist", "data scientists", "data engineer", "data engineers",
+    "data analyst", "data analysts", "analytics engineer", "analytics engineers",
+    "machine learning engineer", "machine learning engineers",
+    "ml engineer", "ml engineers", "ai engineer", "ai engineers",
+    "backend", "back-end", "frontend", "front-end",
+    "full-stack", "full stack", "fullstack", "devops",
+    "python", "typescript", "javascript",
+    "utvikler", "utviklere", "systemutvikler", "dataingeniør", "dataanalytiker",
+)
+_LETTER = r"a-z0-9\u00c0-\u024f\u0400-\u04ff"
+_ENTRY_LEVEL_RE = re.compile(
+    rf"(?<![{_LETTER}])(?:intern|internship|internships|apprentice|apprenticeship)(?![{_LETTER}])"
+)
+_OWN_WORK_RE = re.compile(
+    rf"(?<![{_LETTER}])(?:{'|'.join(re.escape(t) for t in OWN_WORK_TERMS)})(?![{_LETTER}])"
+)
+_OTHER_PROFESSION_ALLOW_RE = re.compile(
+    rf"(?<![{_LETTER}])(?:{'|'.join(re.escape(t) for t in OTHER_PROFESSION_ALLOW)})(?![{_LETTER}])"
+)
+_OTHER_PROFESSION_RE = re.compile(
+    rf"(?<![{_LETTER}])(?:{'|'.join(re.escape(t) for t in OTHER_PROFESSION_TERMS)})(?![{_LETTER}])"
+)
+
+
+def is_other_profession(text: str) -> bool:
+    low = (text or "").lower()
+    if _ENTRY_LEVEL_RE.search(low):
+        return True
+    if _OWN_WORK_RE.search(low):
+        return False
+    clean = _OTHER_PROFESSION_ALLOW_RE.sub(" ", low)
+    return bool(_OTHER_PROFESSION_RE.search(clean))
+
 
 def job_pay(salary, job_type="") -> dict:
     """Pay as the job files state it ("$75-90 USD (hourly)", "$34/hr",
@@ -375,6 +515,8 @@ def job_lead(source, job, now):
         return None, "region he cannot work from"
     if _CLEARANCE.search(title):
         return None, "security clearance"
+    if is_other_profession(title):
+        return None, "another profession"
     pay = job_pay(job.get("salary"), job_type)
     if pay.get("salary"):
         return None, "a salary, so employment"

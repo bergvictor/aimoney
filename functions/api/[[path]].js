@@ -8,6 +8,7 @@ const json = (data, status = 200) =>
   });
 
 import { clamp10, effectiveScore, tokensMatch, LEAD_KINDS, LEAD_STATUSES, LEAD_UPSERT_SQL, leadUpsertArgs, leadScore, leadHourly, leadEligibility, leadPayBasis, normalizeLead, normalizeMoney, moneyTotals } from "../../worker/src/lib.js";
+import { getProductsCached } from "../lib/products.js";
 
 // release.json is deploy-static: its revision is fetched once per isolate and
 // reused by every later /api/health call (a failed fetch retries next call).
@@ -759,8 +760,27 @@ async function postMoney(request, env) {
   return json({ inserted, duplicates: good.length - inserted, rejected }, rejected.length && !good.length ? 400 : 200);
 }
 
+const normalizedLeadTitle = (title) =>
+  String(title || "")
+    .replace(/\(\s*part[- ]?time\s*\)/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
+function dedupeTodayLeads(rows) {
+  const seen = new Set();
+  const out = [];
+  for (const l of rows) {
+    const key = `${String(l.source || "").trim().toLowerCase()}\0${normalizedLeadTitle(l.title)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(l);
+  }
+  return out;
+}
+
 async function todaySummary(env) {
-  const [money, leads, lines, collector] = await env.DB.batch([
+  const [money, leads, lines, collector, sources] = await env.DB.batch([
     env.DB.prepare("SELECT * FROM money_events ORDER BY occurred_at DESC, id DESC"),
     env.DB.prepare("SELECT * FROM leads WHERE status IN ('new','applied','doing') ORDER BY seen_at DESC LIMIT 1000"),
     env.DB.prepare(
@@ -768,6 +788,7 @@ async function todaySummary(env) {
          (SELECT substr(b.first_steps, 1, 300) FROM briefs b WHERE b.opportunity_id = o.id ORDER BY b.version DESC LIMIT 1) AS next_step
        FROM opportunities o WHERE o.status IN ('testing','scaling') ORDER BY o.updated_at DESC LIMIT 20`),
     env.DB.prepare("SELECT started_at, finished_at, status, added, error FROM agent_runs WHERE agent = 'leads-v1' ORDER BY id DESC LIMIT 1"),
+    env.DB.prepare("SELECT source, MAX(seen_at) AS last_seen FROM leads GROUP BY source ORDER BY last_seen DESC, source ASC"),
   ]);
   const events = (money && money.results) || [];
   const open = ((leads && leads.results) || []).map(rankedLead);
@@ -776,12 +797,13 @@ async function todaySummary(env) {
   return json({
     money: moneyTotals(events),
     recent_money: events.slice(0, 8),
-    leads: open.filter((l) => l.status === "new" && l.eligibility.status === "confirmed").sort(byScore).slice(0, 15),
-    needs_review: open.filter((l) => l.status === "new" && l.eligibility.status !== "confirmed").sort(byScore).slice(0, 30),
+    leads: dedupeTodayLeads(open.filter((l) => l.status === "new" && l.eligibility.status === "confirmed").sort(byScore)).slice(0, 15),
+    needs_review: dedupeTodayLeads(open.filter((l) => l.status === "new" && l.eligibility.status !== "confirmed").sort(byScore)).slice(0, 30),
     in_progress: open.filter((l) => l.status !== "new").sort(byScore),
     lead_counts,
     lines: (lines && lines.results) || [],
     collector: ((collector && collector.results) || [])[0] || null,
+    sources: (sources && sources.results) || [],
     time: new Date().toISOString(),
   });
 }
@@ -1016,6 +1038,9 @@ export async function onRequest(context) {
         }
       } catch { /* static file may be absent in previews */ }
       return json({ ok: !healthDown, rev, db: healthDown ? "down" : (db || healthProbeFailures ? "up" : "down"), opportunities: (healthDown || probeFailed(0)) ? null : (db ? db.n : 0), unreviewed: (healthDown || probeFailed(1)) ? null : (unreviewedRow ? unreviewedRow.n : 0), bare_without_brief: (healthDown || probeFailed(2)) ? null : (bareRow ? bareRow.n : 0), experiments_by_status: (healthDown || probeFailed(3)) ? null : experiments_by_status, hours_since_last_ok_run, oldest_unreviewed_age_h, decisions_last_7d: (healthDown || probeFailed(5)) ? null : (decisionsRow ? decisionsRow.n : 0), revenue_last_7d: (healthDown || probeFailed(6)) ? null : (revenueRow ? (revenueRow.total || 0) : 0), revenue_total: (healthDown || probeFailed(7)) ? null : (revenueTotalRow ? (revenueTotalRow.total || 0) : 0), spent_total: (healthDown || probeFailed(7)) ? null : (spentTotalRow ? (spentTotalRow.total || 0) : 0), vetted_last_7d: (healthDown || probeFailed(8)) ? null : (vettedRow ? vettedRow.n : 0), last_vetted: (healthDown || probeFailed(11)) ? null : last_vetted, last_verdict: (healthDown || probeFailed(11)) ? null : last_verdict, vetted_no_experiment: (healthDown || probeFailed(9)) ? null : (vettedNoExpRow ? vettedNoExpRow.n : 0), noise_24h: (healthDown || probeFailed(10)) ? null : (noiseRow ? noiseRow.n : 0), swept_total: (healthDown || probeFailed(10)) ? null : sweptTotal, inflow_paused, time: new Date().toISOString(), ...(healthProbeFailures ? { health_probe_failures: healthProbeFailures } : {}), ...(healthProbeDetail ? { health_probe_detail: healthProbeDetail } : {}), ...(schemaNote && schemaNote.disabled && schemaNote.missing.length ? { schema_missing_columns: schemaNote.missing, schema_migration: "disabled (set ALLOW_SCHEMA_MIGRATION=1 to add missing columns)" } : {}), ...(schemaNote && !schemaNote.disabled && schemaNote.failed && schemaNote.missing.length ? { schema_missing_columns: schemaNote.missing, schema_migration: "failed (migration attempted but columns are still missing; will retry on the next call)" } : {}) });
+    }
+    if (parts.length === 1 && parts[0] === "products" && method === "GET") {
+      return json(await getProductsCached({ origin: url.origin }));
     }
     if (parts.length === 1 && parts[0] === "meta" && method === "GET") {
       return json({

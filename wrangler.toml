@@ -1,6 +1,6 @@
 name = "aimoney"
 # NOTE: Pages config files do not support account_id (wrangler rejects it). Pin the
-# deploy account (levitinvlad@hotmail) via env var instead:
+# deploy account (the owner's account) via env var instead:
 #   CLOUDFLARE_ACCOUNT_ID=97120bae9770152d66a6881976a2a2d4
 compatibility_date = "2026-05-01"
 compatibility_flags = ["nodejs_compat"]

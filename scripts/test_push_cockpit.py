@@ -27,9 +27,9 @@ import push_cockpit as pc  # noqa: E402
 TOKEN = "test-token-7f3a9c1e5b"
 TODAY = {
     "money": {"month": "2026-10", "previous_month": "2026-09",
-              "this_month": {"USD": 149186, "NOK": 79900}, "last_month": {},
-              "all_time": {"USD": 149186, "NOK": 79900},
-              "by_source_this_month": {"mercor": {"USD": 149186}, "lemonsqueezy": {"NOK": 79900}}},
+              "this_month": {"USD": 123456, "NOK": 79900}, "last_month": {},
+              "all_time": {"USD": 123456, "NOK": 79900},
+              "by_source_this_month": {"example": {"USD": 123456}, "lemonsqueezy": {"NOK": 79900}}},
     "recent_money": [],
     "leads": [{"id": i, "title": f"Study {i}", "pay_text": "$150 for 60 minutes", "url": f"https://app.respondent.io/p/{i}",
                "source": "respondent", "kind": "study", "fit": 8, "score": 120 - i} for i in range(1, 8)],
@@ -38,8 +38,8 @@ TODAY = {
 
 
 def money(i, **over):
-    return {"source": "mercor", "kind": "income", "amount_cents": 1000 + i, "currency": "USD",
-            "occurred_at": "2026-10-15", "evidence": f"Mercor payout mail {i}, 15 Oct 2026",
+    return {"source": "example", "kind": "income", "amount_cents": 1000 + i, "currency": "USD",
+            "occurred_at": "2026-10-15", "evidence": f"Invented receipt {i}",
             "external_id": f"po_{i}", **over}
 
 
@@ -181,8 +181,8 @@ class Batching(PushCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.api.calls(), [("GET", "/api/today", 0)])
         report = r["report"]
-        self.assertEqual(report["money_this_month"], "NOK 799.00, USD 1,491.86")
-        self.assertEqual(report["by_source_this_month"], {"mercor": "USD 1,491.86", "lemonsqueezy": "NOK 799.00"})
+        self.assertEqual(report["money_this_month"], "NOK 799.00, USD 1,234.56")
+        self.assertEqual(report["by_source_this_month"], {"example": "USD 1,234.56", "lemonsqueezy": "NOK 799.00"})
         self.assertEqual([l["title"] for l in report["top_leads"]], [f"Study {i}" for i in range(1, 6)])
         self.assertEqual(report["top_leads"][0]["url"], "https://app.respondent.io/p/1")
         self.assertEqual(report["top_leads"][0]["pay_text"], "$150 for 60 minutes")
@@ -199,11 +199,11 @@ class Batching(PushCase):
         self.assertEqual([n for _, path, n in self.api.calls() if path == "/api/leads"], [200, 50])
 
     def test_only_api_fields_leave_and_dates_are_normalized(self):
-        self.push({"money": [money(1, occurred_at="Tue, 19 Aug 2026 10:00:00 +0200", mail_body="private")],
+        self.push({"money": [money(1, occurred_at="Thu, 15 Jan 2026 10:00:00 +0100", mail_body="private")],
                    "leads": [lead(1, description="long private text", source="Respondent")]})
         sent_money = self.api.requests[0]["body"]["events"][0]
         sent_lead = self.api.requests[1]["body"]["leads"][0]
-        self.assertEqual(sent_money["occurred_at"], "2026-08-19T08:00:00Z")
+        self.assertEqual(sent_money["occurred_at"], "2026-01-15T09:00:00Z")
         self.assertNotIn("mail_body", sent_money)
         self.assertNotIn("description", sent_lead)
         self.assertEqual(sent_lead["source"], "respondent")
@@ -426,24 +426,24 @@ class MoneyChecks(unittest.TestCase):
     NOW = dt.datetime(2026, 10, 16, 12, tzinfo=dt.timezone.utc)
 
     def check(self, **over):
-        x = {"source": "Mercor", "amount_cents": 149186, "currency": "usd", "occurred_at": "2026-08-19",
-             "evidence": "Mercor payout mail, 19 Aug 2026", "external_id": "po_1"}
+        x = {"source": "Example", "amount_cents": 123456, "currency": "usd", "occurred_at": "2026-01-15",
+             "evidence": "Invented receipt 1", "external_id": "po_1"}
         x.update(over)
         return pc.check_money({k: v for k, v in x.items() if v is not None}, self.NOW)
 
     def test_a_good_event_is_cleaned(self):
         ev, error, warnings = self.check(kind=None)
         self.assertIsNone(error)
-        self.assertEqual(ev, {"source": "mercor", "kind": "income", "amount_cents": 149186, "currency": "USD",
-                              "occurred_at": "2026-08-19T00:00:00Z", "evidence": "Mercor payout mail, 19 Aug 2026",
+        self.assertEqual(ev, {"source": "example", "kind": "income", "amount_cents": 123456, "currency": "USD",
+                              "occurred_at": "2026-01-15T00:00:00Z", "evidence": "Invented receipt 1",
                               "external_id": "po_1"})
         self.assertEqual(warnings, [])
 
     def test_refusals(self):
         cases = {
             "evidence is required": dict(evidence=None),
-            "whole number of cents": dict(amount_cents=1491.86),
-            "whole number of cents ": dict(amount_cents="149186"),
+            "whole number of cents": dict(amount_cents=1234.56),
+            "whole number of cents ": dict(amount_cents="123456"),
             "whole number of cents  ": dict(amount_cents=True),
             "must not be 0": dict(amount_cents=0),
             "too large": dict(amount_cents=60_000_000),
@@ -464,7 +464,7 @@ class MoneyChecks(unittest.TestCase):
     def test_refunds_whole_floats_and_mail_dates_pass(self):
         self.assertEqual(self.check(kind="refund", amount_cents=-500)[0]["amount_cents"], -500)
         self.assertEqual(self.check(amount_cents=1250.0)[0]["amount_cents"], 1250)
-        self.assertEqual(self.check(occurred_at="Tue, 19 Aug 2026 10:00:00 +0200")[0]["occurred_at"], "2026-08-19T08:00:00Z")
+        self.assertEqual(self.check(occurred_at="Thu, 15 Jan 2026 10:00:00 +0100")[0]["occurred_at"], "2026-01-15T09:00:00Z")
         self.assertEqual(self.check(external_id=None)[2], ["no external_id, so source, timestamp, kind, amount and currency identify a receipt; evidence wording changes do not create another event"])
 
     def test_future_allowance_matches_the_api_five_minutes(self):
@@ -636,6 +636,95 @@ class LocalJobsInARun(PushCase):
         self.assertEqual([(l["source"], l["title"]) for l in sent], [("respondent", "Study 1"), ("cinode", "Data Analyst")])
         self.assertEqual(r["local_jobs"]["added"], 1)
         self.assertEqual(r["local_jobs"]["by_source"], {"cinode": 1})
+
+
+class OtherProfessionFilter(unittest.TestCase):
+    NOW = dt.datetime(2026, 10, 16, 12, tzinfo=dt.timezone.utc)
+
+    MUST_GO = [
+        "Dermatologist - AI Training",
+        "Mental Health Clinicians - AI Evaluation",
+        "Digital IC Design Engineer, RTL & Verification for AI Training",
+        "Crash Testing Engineer – OpenCourant— AI Training (Remote, Freelance)",
+        "3D Product Visualization Artist – Blender + CAD - AI Training",
+        "Architectural & Interior Visualization Specialist - AI Training",
+        "CFD Simulation & Meshing Expert – AI Training & Evaluation",
+        "Editorial, Deck & Document Designer - AI Training",
+        "QuickBooks Accounting Expert - AI Evaluation",
+        "COBOL & Java Migration Expert – AI Training",
+        "Small-Business Bookkeeper: AI Agent Evaluation",
+        "Small-Business Marketer: AI Agent Evaluation",
+        "Salon Front-Desk or Salon Manager: AI Agent Evaluation",
+        "Music Production Expert - Norwegian",
+        "Music Production Expert - Russian",
+        "Australian English Linguistic Expert",
+        "AI Software Development Intern, Internship-to-Hire (Remote, Iowa-Based)",
+        "Curriculum Developer",
+        "Software Engineer Intern",
+        "Python Developer Apprentice",
+    ]
+
+    MUST_STAY = [
+        "Applied Engineer, Evaluations Role",
+        "Environment Engineer: AI Agent Evaluation",
+        "Task and Run Engineer: AI Agent Evaluation",
+        "Quality Lead: AI Agent Evaluation",
+        "Reviewer: AI Agent Evaluation",
+        "Legacy Codebase Migration Expert",
+        "Open Source Maintainer / Core Contributor – Software Engineer",
+        "Senior Product Evaluation Panelist – Enterprise/B2B Software (Pilot)",
+        "Application Users - Linux Ubuntu 24.04 Expert - Professionals",
+        "Russian Linguistic Expert",
+        "Software Engineer – AI Code Evaluation (Part time)",
+        "Principal Coding Annotator / LLM Evaluation Engineer",
+        "Senior Software Engineer - Python / TypeScript",
+        "Data & Analytics Engineer",
+        "Norwegian Specialist",
+        "Data Scientist",
+        "Cocient | Software Engineers, Data Scientists, and experts in finance, medicine, law, science and engineering",
+        "Software Engineer, Legal Tech",
+        "Data Scientist – Clinical Trials",
+        "Python Developer, Real Estate Data",
+        "Backend Engineer, Automotive Platform",
+        "Full-stack utvikler, helse og medisin (medical)",
+    ]
+
+    def job(self, title, salary="$60/hr", job_type="contract"):
+        url = "https://example.com/jobs/" + str(abs(hash(title)))
+        return {
+            "id": url, "title": title, "url": url, "salary": salary, "job_type": job_type,
+            "status": "open", "first_seen": "2026-10-14T10:00:00+00:00",
+            "last_seen": "2026-10-16T08:00:00+00:00", "full_time": False,
+        }
+
+    def test_word_lists_match_worker_leads_js(self):
+        leads_js = (Path(__file__).resolve().parent.parent / "worker" / "src" / "leads.js").read_text(encoding="utf-8")
+        for name, py_tuple in (
+            ("OWN_WORK_TERMS", pc.OWN_WORK_TERMS),
+            ("OTHER_PROFESSION_ALLOW", pc.OTHER_PROFESSION_ALLOW),
+            ("OTHER_PROFESSION_TERMS", pc.OTHER_PROFESSION_TERMS),
+        ):
+            start = leads_js.index(f"export const {name} = [")
+            end = leads_js.index("];", start)
+            js_terms = tuple(pc.re.findall(r'"([^"]+)"', leads_js[start:end]))
+            self.assertEqual(py_tuple, js_terms, f"{name} drifted from worker/src/leads.js")
+
+    def test_drops_all_must_go_titles_with_another_profession(self):
+        for title in self.MUST_GO:
+            with self.subTest(title=title):
+                lead_, reason = pc.job_lead("himalayas", self.job(title), self.NOW)
+                self.assertIsNone(lead_)
+                self.assertEqual(reason, "another profession")
+
+    def test_keeps_must_stay_titles_and_tech_architects(self):
+        for title in self.MUST_STAY:
+            with self.subTest(title=title):
+                self.assertFalse(pc.is_other_profession(title))
+        for title in ("Software Architect", "Data Architect", "Solution Architect", "Data Warehouse Engineer"):
+            self.assertFalse(pc.is_other_profession(title))
+        lead_, reason = pc.job_lead("cinode", self.job("Solution Architect - Data Platform", salary=""), self.NOW)
+        self.assertIsNone(reason)
+        self.assertEqual(lead_["kind"], "consulting")
 
 
 if __name__ == "__main__":

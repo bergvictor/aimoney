@@ -1,13 +1,18 @@
 # AIMoney Lab
 
-Victor's private money cockpit. Goal, reaffirmed by the owner on 2026-10-18: help him
-make as much money as possible. The dashboard opens on **Today**: the money
-that has actually come in, and a ranked list of paid work he can pick up next.
+Ranks ways to earn money and tracks private income and open jobs for the owner.
+The dashboard opens on **Start** (`?tab=today`): public plans, live sites and
+paused or stopped ideas are visible without sign-in; private money and open
+jobs appear on top once signed in.
 
-- **Today tab** (the default): money received this month, last month and all
-  time, per currency and never converted; the latest receipts; the top 15 new
-  leads, best first; work in progress (applied, doing); product lines in
-  testing or scaling; the last lead-collector run.
+- **Start tab** (the default, `data-tab="today"`): without a token, shows a
+  slim sign-in line, **Do this first** (the top active idea with its full brief
+  and links), **Then, in this order** (the next six active ideas), **What is
+  online** (live status from `GET /api/products`, plus Apify store numbers),
+  **On hold** and **Tried and stopped**. With the admin token, private sections
+  come first (**Money received**, **Open paid work**, **In progress**, **Check
+  before spending time**), followed by those public sections, then **Job
+  search** at the bottom.
 - **Paid work (leads)**: AI-labeling and expert roles, paid studies, cash
   bounties, Norwegian consulting and well-paid gigs that Victor applies to
   himself. Ranked by `score = expected USD per hour × fit / 10` (`leadScore` in
@@ -22,16 +27,20 @@ that has actually come in, and a ranked list of paid work he can pick up next.
   transfers (a payout that only moves money already counted) are listed but
   never summed. Won on a lead records no money: that goes in when the payout
   lands.
-- **Lead collectors** (worker `aimoney-research`, job `leads`, logged in
+- **Job search** (worker `aimoney-research`, job `leads`, logged in
   `agent_runs` as `leads-v1`, code in `worker/src/leads.js`): public listings
   from Mercor, Alignerr, User Interviews, GitHub bounties, Kons and Finn. A
   keyword fit (no AI call) keeps leads with fit 6 or more, the best 30 per
-  source, and a source's leads expire 14 days after it stops listing them.
+  source. Collector sources expire unseen or past-deadline `new` leads only
+  after a complete pass; every pass also expires stale `new` leads from sources
+  outside `LEAD_SOURCES` (unseen for 14 days or past their deadline).
   Schedule (UTC, `CRON_GROUPS` in `worker/src/leads.js`, the same expressions
   in `[triggers]` of `worker/wrangler.toml`): Alignerr, User Interviews, GitHub
   and Finn every 6 hours at :13, Mercor every 6 hours at :33, Kons at 05:53
-  and 17:53. "Collect leads now" on Today runs them all at once. A GitHub token
-  (`GITHUB_TOKEN`) is an optional worker secret (`docs/OWNER-ACTIONS.md`).
+  and 17:53. "Search for jobs now" on Start runs them all at once, and the
+  block lists each source's last-seen date (marking sources older than 14 days
+  as `old`). A GitHub token (`GITHUB_TOKEN`) is an optional worker secret
+  (`docs/OWNER-ACTIONS.md`).
 - **Daily income loop**: a Claude scheduled task on Victor's laptop
   (`~/.claude/scheduled-tasks/vimplement-income-loop/SKILL.md`) adds what only
   a signed-in local session can see: receipts from his mail, Lemon Squeezy
@@ -65,15 +74,17 @@ that has actually come in, and a ranked list of paid work he can pick up next.
 
 Live surfaces (after deploy):
 
-- Dashboard: `https://aimoney.pages.dev` (Today needs the admin token)
+- Dashboard: `https://aimoney.pages.dev` (Start works without sign-in; money and open jobs need the admin token)
 - API health: `https://aimoney.pages.dev/api/health`
+- API products: `https://aimoney.pages.dev/api/products` (public, cached 15 min, 1 min if every site fails)
 - Worker: `https://aimoney-research.levitinvlad.workers.dev`
 
-## Cockpit API (every route needs the token)
+## Cockpit API (private routes need the token)
 
 | Route | What |
 |---|---|
-| `GET /api/today` | `money` (`this_month`, `last_month`, `all_time`, `by_source_this_month`, cents per currency), `recent_money`, top 15 new `leads` with `score`, `in_progress`, `lead_counts`, product `lines`, last `collector` run |
+| `GET /api/products` | Public. Live status of the fixed product list (`earn` and `demo`) plus Apify store numbers, cached 15 min |
+| `GET /api/today` | `money` (`this_month`, `last_month`, `all_time`, `by_source_this_month`, cents per currency), `recent_money`, top 15 new `leads` with `score`, `in_progress`, `lead_counts`, product `lines`, last `collector` run, `sources` (`[{source, last_seen}]`) |
 | `GET /api/leads?status=&kind=&limit=` | leads with `score`, best first |
 | `POST /api/leads` | `{leads: [...]}`, at most 200 → `{upserted, rejected: [indexes]}` |
 | `PATCH /api/leads/:id` | `{status?, notes?, fit?}` → `{id, status}` |
@@ -121,8 +132,17 @@ pythonw.exe scripts/push_cockpit.py --in payload.json --out result.json \
 - The admin token comes from `AIMONEY_ADMIN_TOKEN`, else the `ADMIN_TOKEN` line
   of the gitignored `.dev.vars`. It is never printed or written, the result is
   scrubbed of it, and requests never follow a redirect.
-- Tests: `python -m unittest scripts/test_push_cockpit.py` (a fake API on
+- Tests: `python -m unittest scripts/test_push_cockpit.py scripts/test_daily_update.py` (a fake API on
   127.0.0.1).
+
+For unattended runs without a console window, `scripts/daily_update.py` reads a
+private settings file outside this repository (template in
+`scripts/daily_update.example.json`), checks fresh payments when available, and
+runs the local job push with expiry. It writes `last-run.json` and a 200-line
+`runs.log` next to the settings file without ever storing the token. On
+Windows, `scripts/register_daily_update.ps1` registers or removes the scheduled
+task `\AIMoney\DailyUpdate` to run it at 07:40 and 15:40 under normal user
+rights.
 
 ## Delivery from MAIN
 
@@ -203,11 +223,12 @@ Reference for the older idea board. While the research agent is paused
 ## Repo layout
 
 ```
-public/            Pages site (no build step): Today, Priority list, Experiments, Research log
-functions/api/     REST API (D1 backend): cockpit routes + idea board routes
+public/            Pages site (no build step): Start, Priority list, Experiments, Research log
+functions/api/     REST API (D1 backend): cockpit routes + public products + idea board routes
+functions/lib/     Shared Pages Function helpers (fixed product status checker)
 worker/src/        worker: lead collectors + the paused idea pass (Workers AI); lib.js holds the shared ranking and checks
 d1/                schema.sql + seed.sql + migrations
-deploy/            deploy.sh, verify.sh, worker-delivery (Worker-only publish), public-surfaces.json (infra manifest)
-.github/workflows/ worker deploy on push (stops at its secrets check until CF_API_TOKEN and CF_ACCOUNT_ID are set; Pages deploys via Git)
+deploy/            deploy.sh, verify.sh, cockpit-delivery, worker-delivery, public-surfaces.json (infra manifest)
+.github/workflows/ tests.yml runs Node and Python tests on every push to master and pull request (read-only, no secrets); deploy-worker.yml watches worker and D1 changes only, tests before publishing when Cloudflare secrets are set, and otherwise prints a notice that publishing runs from the laptop
 scripts/           stamp-release.sh (Pages build), push_cockpit.py + test_push_cockpit.py (the daily push)
 ```

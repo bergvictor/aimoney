@@ -148,14 +148,19 @@ async function aiComplete(env, state, { model, fallback, maxTokens, messages, ti
   let lastErr = null;
   for (const m of attempts) {
     state.ai_calls++;
+    let timer;
     try {
       const r = await Promise.race([
         env.AI.run(m, { messages, max_tokens: maxTokens }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error(`AI timeout after ${timeoutMs}ms (${m})`)), timeoutMs)),
+        new Promise((_, rej) => {
+          timer = setTimeout(() => rej(new Error(`AI timeout after ${timeoutMs}ms (${m})`)), timeoutMs);
+        }),
       ]);
       return r.response || "";
     } catch (e) {
       lastErr = e;
+    } finally {
+      clearTimeout(timer);
     }
   }
   throw lastErr || new Error("AI failed");

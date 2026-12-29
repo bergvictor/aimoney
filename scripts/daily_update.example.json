@@ -1,0 +1,7 @@
+{
+  "payments_command": ["C:/Python312/pythonw.exe", "C:/example/payment-watcher/check.py"],
+  "payments_file": "C:/example/payment-watcher/latest-payments.json",
+  "expire_days": 14,
+  "api": "https://aimoney.pages.dev",
+  "jobs_dir": "C:/example/jobs"
+}

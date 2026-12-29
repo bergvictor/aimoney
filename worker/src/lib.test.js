@@ -146,6 +146,13 @@ describe("parsePay", () => {
     ["kr 950 per time", { pay_usd: 0, hourly_usd: 90, hours: 0 }],
     ["NOK 1 100,- pr. time", { pay_usd: 0, hourly_usd: 105, hours: 0 }],
     ["€30 per hour, 20 hours", { pay_usd: 0, hourly_usd: 35, hours: 20 }],
+    ["Up to $150+/hr depending on task difficulty and specialization.", { pay_usd: 0, hourly_usd: 150, hours: 0 }],
+    ["$150+ per hour", { pay_usd: 0, hourly_usd: 150, hours: 0 }],
+    ["USD 100+/hour", { pay_usd: 0, hourly_usd: 100, hours: 0 }],
+    ["$40+/h", { pay_usd: 0, hourly_usd: 40, hours: 0 }],
+    ["$75–$105+/hr", { pay_usd: 0, hourly_usd: 90, hours: 0 }],
+    ["NOK 900+/time", { pay_usd: 0, hourly_usd: 86, hours: 0 }],
+    ["$5,000+ bounty", { pay_usd: 5000, hourly_usd: 0, hours: 0 }],
     ["pay unknown", { pay_usd: 0, hourly_usd: 0, hours: 0 }],
   ];
   for (const [text, want] of cases) {
@@ -196,10 +203,10 @@ describe("normalizeLead", () => {
 
 describe("normalizeMoney", () => {
   it("accepts a receipt-backed amount and builds a stable dedupe key", () => {
-    const { value } = normalizeMoney({ source: "Mercor", amount_cents: 149186, occurred_at: "2026-08-19", evidence: "Mercor payout mail 19 Aug" });
-    assert.equal(value.source, "mercor");
-    assert.equal(value.occurred_at, "2026-08-19T00:00:00Z");
-    assert.equal(value.external_id, "2026-08-19T00:00:00Z|income|149186|USD");
+    const { value } = normalizeMoney({ source: "Example", amount_cents: 123456, occurred_at: "2026-01-15", evidence: "Invented receipt 1" });
+    assert.equal(value.source, "example");
+    assert.equal(value.occurred_at, "2026-01-15T00:00:00Z");
+    assert.equal(value.external_id, "2026-01-15T00:00:00Z|income|123456|USD");
   });
   it("refuses money without evidence, without a date, or with a bad amount", () => {
     assert.match(normalizeMoney({ source: "x", amount_cents: 5, occurred_at: "2026-10-01" }).error, /evidence/);
@@ -220,14 +227,14 @@ describe("moneyTotals", () => {
     { source: "apify", kind: "income", amount_cents: 120, currency: "USD", occurred_at: "2026-10-05T00:00:00Z" },
     { source: "ls", kind: "refund", amount_cents: -50, currency: "USD", occurred_at: "2026-10-06T00:00:00Z" },
     { source: "apify", kind: "transfer", amount_cents: 999, currency: "USD", occurred_at: "2026-10-07T00:00:00Z" },
-    { source: "mercor", kind: "income", amount_cents: 149186, currency: "USD", occurred_at: "2026-08-19T00:00:00Z" },
+    { source: "example", kind: "income", amount_cents: 123456, currency: "USD", occurred_at: "2026-01-15T00:00:00Z" },
     { source: "x", kind: "income", amount_cents: 9000, currency: "NOK", occurred_at: "2026-09-30T23:00:00Z" },
   ];
   const t = moneyTotals(events, new Date("2026-10-16T02:00:00Z"));
   it("sums per currency by month and never converts", () => {
     assert.deepEqual(t.this_month, { USD: 70 });
     assert.deepEqual(t.last_month, { NOK: 9000 });
-    assert.deepEqual(t.all_time, { USD: 149256, NOK: 9000 });
+    assert.deepEqual(t.all_time, { USD: 123526, NOK: 9000 });
   });
   it("leaves transfers out so earned money is not counted twice", () => {
     assert.deepEqual(t.by_source_this_month.apify, { USD: 120 });
