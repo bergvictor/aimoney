@@ -183,10 +183,15 @@ def _append_log(log_path: Path, line: str) -> None:
 def _log_line(summary: dict) -> str:
     status = "ok" if summary["ok"] else "failed"
     payments = "yes" if summary["payments_read"] else "no"
+    bt = summary.get("braintrust") if isinstance(summary.get("braintrust"), dict) else {}
     line = (
         f"{summary['time']} {status} payments={payments} "
         f"money_added={summary['money_added']} jobs_sent={summary['jobs_sent']} "
-        f"jobs_expired={summary['jobs_expired']}"
+        f"jobs_expired={summary['jobs_expired']} "
+        f"braintrust_read={int(bt.get('read') or 0)} "
+        f"braintrust_open={int(bt.get('open_to_norway') or 0)} "
+        f"braintrust_sent={int(bt.get('sent') or 0)} "
+        f"braintrust_expired={int(bt.get('expired') or 0)}"
     )
     if summary["warnings"]:
         line += f" warnings={len(summary['warnings'])}"
@@ -217,6 +222,12 @@ def run_daily_update(
         "money_added": 0,
         "jobs_sent": 0,
         "jobs_expired": 0,
+        "braintrust": {
+            "read": 0,
+            "open_to_norway": 0,
+            "sent": 0,
+            "expired": 0,
+        },
         "warnings": [],
         "errors": [],
     }
@@ -274,12 +285,19 @@ def run_daily_update(
 
                     money_info = push_data.get("money") if isinstance(push_data.get("money"), dict) else {}
                     leads_info = push_data.get("leads") if isinstance(push_data.get("leads"), dict) else {}
+                    bt_info = push_data.get("braintrust") if isinstance(push_data.get("braintrust"), dict) else {}
                     expired_info = push_data.get("expired")
 
                     push_errors = [pc.one_line(err) for err in (push_data.get("errors") or [])]
                     summary["money_added"] = int(money_info.get("inserted") or 0)
                     summary["jobs_sent"] = int(leads_info.get("upserted") or 0)
                     summary["jobs_expired"] = len(expired_info) if isinstance(expired_info, list) else 0
+                    summary["braintrust"] = {
+                        "read": int(bt_info.get("read") or 0),
+                        "open_to_norway": int(bt_info.get("open_to_norway") or 0),
+                        "sent": int(bt_info.get("sent") or 0),
+                        "expired": int(bt_info.get("expired") or 0),
+                    }
                     summary["payments_read"] = bool(
                         payments_path is not None
                         and isinstance(push_data.get("payments"), dict)

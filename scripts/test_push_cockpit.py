@@ -17,6 +17,8 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -130,6 +132,82 @@ class FakeApi:
         return out
 
 
+class FakeBraintrustResponse:
+    """Minimal HTTP response for testing Braintrust fetches without network."""
+
+    def __init__(self, body, status=200, url=pc.BRAINTRUST_API_URL):
+        self._buf = io.BytesIO(body if isinstance(body, bytes) else json.dumps(body).encode("utf-8"))
+        self.status = status
+        self._url = url
+
+    def read(self, n=-1):
+        return self._buf.read(n)
+
+    def geturl(self):
+        return self._url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class FakeBraintrustOpener:
+    """Fake opener mapping URLs (or a callable) to responses or exceptions."""
+
+    def __init__(self, routes):
+        self.routes = routes
+        self.requests = []
+
+    def open(self, req, timeout=None):
+        self.requests.append({
+            "url": req.full_url,
+            "method": req.get_method(),
+            "headers": dict(req.header_items()),
+            "timeout": timeout,
+        })
+        reply = self.routes(req, timeout) if callable(self.routes) else self.routes.get(req.full_url)
+        if reply is None:
+            raise AssertionError(f"unexpected Braintrust URL: {req.full_url}")
+        if isinstance(reply, BaseException):
+            raise reply
+        if isinstance(reply, FakeBraintrustResponse):
+            return reply
+        return FakeBraintrustResponse(reply, url=req.full_url)
+
+
+def bt_job(job_id, title="Senior AI Engineer", **over):
+    j = {
+        "id": job_id,
+        "title": title,
+        "job_type": "freelance",
+        "budget_minimum_usd": "75.00",
+        "budget_maximum_usd": "90.00",
+        "payment_type": "hourly",
+        "contract_type": "not_sure",
+        "expected_hours_per_week": None,
+        "created": "2026-12-17T10:00:00Z",
+        "openings_left": 5,
+        "locations": [],
+    }
+    j.update(over)
+    return j
+
+
+def bt_page(results, count=None, next_url=None):
+    return {
+        "count": len(results) if count is None else count,
+        "next": next_url,
+        "previous": None,
+        "results": results,
+    }
+
+
+def _block_braintrust(req, timeout=None):
+    raise AssertionError(f"test tried to reach Braintrust unexpectedly: {req.full_url}")
+
+
 class PushCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -137,9 +215,10 @@ class PushCase(unittest.TestCase):
         self.dir = Path(tmp.name)
         self.api = FakeApi()
         self.addCleanup(self.api.close)
-        # Never the real .dev.vars, never a real token, no wait before a retry.
+        # Never the real .dev.vars, never a real token, no real network, no wait before a retry.
         for patch in (mock.patch.object(pc, "DEV_VARS", self.dir / "absent.dev.vars"),
                       mock.patch.object(pc, "RETRY_DELAY", 0),
+                      mock.patch.object(pc, "_BRAINTRUST_OPENER", FakeBraintrustOpener(_block_braintrust)),
                       mock.patch.dict(os.environ, {"AIMONEY_ADMIN_TOKEN": TOKEN})):
             patch.start()
             self.addCleanup(patch.stop)
@@ -630,12 +709,436 @@ class LocalJobsInARun(PushCase):
             "id": "https://cinode.com/market/requests/1", "title": "Data Analyst", "url": "https://cinode.com/market/requests/1",
             "salary": "", "job_type": "contract", "status": "open",
             "last_seen": pc.iso_z(pc.utc_now() - dt.timedelta(hours=5)), "first_seen": "2026-10-14T10:00:00+00:00"}]), encoding="utf-8")
-        code, r = self.push({"leads": [lead(1)]}, "--local-jobs", "--jobs-dir", str(jobs), "--dry-run")
+        bt_closed = [bt_job(1000 + i, "US Only Python Engineer", locations=[{"custom_location": "united_states_only", "country": None}]) for i in range(20)]
+        opener = FakeBraintrustOpener({pc.BRAINTRUST_API_URL: bt_page(bt_closed)})
+        with mock.patch.object(pc, "_BRAINTRUST_OPENER", opener):
+            code, r = self.push({"leads": [lead(1)]}, "--local-jobs", "--jobs-dir", str(jobs), "--dry-run")
         self.assertEqual(code, 0)
         sent = r["would_send"][0]["body"]["leads"]
         self.assertEqual([(l["source"], l["title"]) for l in sent], [("respondent", "Study 1"), ("cinode", "Data Analyst")])
         self.assertEqual(r["local_jobs"]["added"], 1)
         self.assertEqual(r["local_jobs"]["by_source"], {"cinode": 1})
+        self.assertEqual(r["braintrust"]["read"], 20)
+        self.assertEqual(r["braintrust"]["open_to_norway"], 0)
+
+
+class BraintrustDirect(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 29, 8, 0, tzinfo=dt.timezone.utc)
+
+    REAL_19303 = bt_job(
+        19303,
+        "Senior Application Security Engineer – Python & AI Evaluation",
+        budget_minimum_usd="75.00",
+        budget_maximum_usd="90.00",
+        payment_type="hourly",
+        locations=[
+            {"location": "Norway", "custom_location": None, "location_type": "google", "country": "NO", "state": None, "city": None},
+            {"location": "Europe", "custom_location": "europe", "location_type": "custom", "country": None, "state": None, "city": None},
+        ],
+    )
+    REAL_18128 = bt_job(
+        18128,
+        "Senior AI Consultant | Braintrust AI Experts Network (Remote)",
+        budget_minimum_usd="100.00",
+        budget_maximum_usd="150.00",
+        payment_type="hourly",
+        locations=[],
+    )
+    REAL_18226 = bt_job(
+        18226,
+        "Senior Full-Stack Engineer: Independent Technical Audit (React Native / Expo + NestJS / PostgreSQL)",
+        budget_minimum_usd="1500.00",
+        budget_maximum_usd="1500.00",
+        payment_type="fixed_project",
+        locations=[
+            {"location": "Europe", "custom_location": "europe", "location_type": "custom", "country": None, "state": None, "city": None},
+            {"location": "South America", "custom_location": "south_america", "location_type": "custom", "country": None, "state": None, "city": None},
+        ],
+    )
+    REAL_18137 = bt_job(
+        18137,
+        "Senior Coding, ML & Security Experts - AI Benchmarking",
+        budget_minimum_usd="1350.00",
+        budget_maximum_usd=None,
+        payment_type="per_task",
+        locations=[{"location": f"Country {i}", "custom_location": None, "location_type": "google", "country": c}
+                   for i, c in enumerate(
+                       ["US", "CA", "GB", "DE", "FR", "ES", "IT", "NL", "BE", "SE", "DK", "FI", "NO",
+                        "AT", "CH", "IE", "PT", "PL", "CZ", "AU", "NZ", "JP", "KR", "SG", "IL"])],
+    )
+    REAL_19239 = bt_job(
+        19239,
+        "Software Engineer – AI Code Evaluation (Part time)",
+        budget_minimum_usd="75.00",
+        budget_maximum_usd="105.00",
+        payment_type="hourly",
+        locations=[{"location": "United States Only", "custom_location": "united_states_only", "location_type": "custom", "country": None}],
+    )
+    REAL_US_CA = bt_job(
+        19400,
+        "Senior Software Engineer - Python / TypeScript",
+        budget_minimum_usd="80.00",
+        budget_maximum_usd="110.00",
+        payment_type="hourly",
+        locations=[
+            {"location": "United States", "custom_location": None, "location_type": "google", "country": "US"},
+            {"location": "Canada", "custom_location": None, "location_type": "google", "country": "CA"},
+        ],
+    )
+
+    def test_country_rule_six_real_examples_and_edge_cases(self):
+        self.assertEqual(pc.braintrust_location(self.REAL_19303), (True, "Open to people in Norway."))
+        self.assertEqual(pc.braintrust_location(self.REAL_18128), (True, "Open to people everywhere."))
+        self.assertEqual(pc.braintrust_location(self.REAL_18226), (True, "Open to people in Europe."))
+        self.assertEqual(pc.braintrust_location(self.REAL_18137), (True, "Open to people in Norway."))
+        self.assertEqual(pc.braintrust_location(self.REAL_19239), (False, "only for other countries"))
+        self.assertEqual(pc.braintrust_location(self.REAL_US_CA), (False, "only for other countries"))
+        # Empty list and global custom locations.
+        self.assertEqual(pc.braintrust_location({"locations": []}), (True, "Open to people everywhere."))
+        for custom in ("anywhere", "worldwide", "global"):
+            with self.subTest(custom=custom):
+                self.assertEqual(pc.braintrust_location({"locations": [{"custom_location": custom}]}), (True, "Open to people everywhere."))
+        # Unknown custom locations and broken entries never open a job.
+        for bad in (
+            {"locations": [{"custom_location": "antarctica", "country": None}]},
+            {"locations": [{"custom_location": "asia", "country": None}]},
+            {"locations": ["Norway"]},
+            {"locations": [None, 42, {}]},
+            {"locations": [{"country": 47, "custom_location": ["europe"]}]},
+            {"locations": [{"location": "Norway", "country": None, "custom_location": None}]},
+            {"locations": None},
+            {"locations": "anywhere"},
+            {},
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(pc.braintrust_location(bad), (False, "only for other countries"))
+
+    def test_four_real_open_examples_come_through_and_direct_hire_is_dropped(self):
+        l19303, why1 = pc.braintrust_job_lead(self.REAL_19303, self.NOW)
+        self.assertIsNone(why1)
+        self.assertEqual(l19303["external_id"], "bt_19303")
+        self.assertEqual(l19303["url"], "https://app.usebraintrust.com/jobs/19303/")
+        self.assertEqual(l19303["pay_text"], "$75\u201390 an hour")
+        self.assertEqual(l19303["hourly_usd"], 83)
+        self.assertEqual(l19303["fit_note"], "Python, AI. Open to people in Norway.")
+
+        l18128, why2 = pc.braintrust_job_lead(self.REAL_18128, self.NOW)
+        self.assertIsNone(why2)
+        self.assertEqual(l18128["external_id"], "bt_18128")
+        self.assertEqual(l18128["url"], "https://app.usebraintrust.com/jobs/18128/")
+        self.assertEqual(l18128["pay_text"], "$100\u2013150 an hour")
+        self.assertEqual(l18128["hourly_usd"], 125)
+        self.assertEqual(l18128["fit_note"], "AI. Open to people everywhere.")
+
+        l18226, why3 = pc.braintrust_job_lead(self.REAL_18226, self.NOW)
+        self.assertIsNone(why3)
+        self.assertEqual(l18226["external_id"], "bt_18226")
+        self.assertEqual(l18226["url"], "https://app.usebraintrust.com/jobs/18226/")
+        self.assertEqual(l18226["pay_text"], "$1,500 for the project")
+        self.assertEqual(l18226["pay_usd"], 1500)
+        self.assertNotIn("hourly_usd", l18226)
+        self.assertEqual(l18226["fit_note"], "Web. Open to people in Europe.")
+
+        l18137, why4 = pc.braintrust_job_lead(self.REAL_18137, self.NOW)
+        self.assertIsNone(why4)
+        self.assertEqual(l18137["external_id"], "bt_18137")
+        self.assertEqual(l18137["url"], "https://app.usebraintrust.com/jobs/18137/")
+        self.assertEqual(l18137["pay_text"], "$1,350 per task")
+        self.assertEqual(l18137["pay_usd"], 1350)
+        self.assertNotIn("hourly_usd", l18137)
+        self.assertEqual(l18137["fit_note"], "AI. Open to people in Norway.")
+
+        for closed in (self.REAL_19239, self.REAL_US_CA):
+            lead_, why = pc.braintrust_job_lead(closed, self.NOW)
+            self.assertIsNone(lead_)
+            self.assertEqual(why, "only for other countries")
+
+        direct, why_dh = pc.braintrust_job_lead(bt_job(19500, "Senior Python Engineer", job_type="direct_hire"), self.NOW)
+        self.assertIsNone(direct)
+        self.assertEqual(why_dh, "full-time employment")
+
+    def test_pay_texts_and_lowest_amounts(self):
+        self.assertEqual(pc.braintrust_pay_text(bt_job(1, budget_minimum_usd="75.00", budget_maximum_usd="90.00", payment_type="hourly")),
+                         ("$75\u201390 an hour", "hourly"))
+        self.assertEqual(pc.braintrust_pay_text(bt_job(1, budget_minimum_usd="1500.00", budget_maximum_usd="1500.00", payment_type="fixed_project")),
+                         ("$1,500 for the project", "fixed_project"))
+        self.assertEqual(pc.braintrust_pay_text(bt_job(1, budget_minimum_usd="1350.00", budget_maximum_usd=None, payment_type="per_task")),
+                         ("$1,350 per task", "per_task"))
+        # Lowest hourly pay ($25).
+        low_hr, why = pc.braintrust_job_lead(bt_job(10, "Python Engineer", budget_minimum_usd="24.00", budget_maximum_usd="24.00", payment_type="hourly"), self.NOW)
+        self.assertIsNone(low_hr)
+        self.assertIn("25", why)
+        ok_hr, why = pc.braintrust_job_lead(bt_job(11, "Python Engineer", budget_minimum_usd="25.00", budget_maximum_usd="25.00", payment_type="hourly"), self.NOW)
+        self.assertIsNone(why)
+        self.assertEqual(ok_hr["hourly_usd"], 25)
+        # Lowest fixed_project and per_task pay ($300), without hourly_usd.
+        for ptype, suffix in (("fixed_project", "for the project"), ("per_task", "per task")):
+            with self.subTest(payment_type=ptype):
+                low, why = pc.braintrust_job_lead(bt_job(20, "Python Engineer", budget_minimum_usd="299.00", budget_maximum_usd="299.00", payment_type=ptype), self.NOW)
+                self.assertIsNone(low)
+                self.assertIn("300", why)
+                ok, why = pc.braintrust_job_lead(bt_job(21, "Python Engineer", budget_minimum_usd="300.00", budget_maximum_usd="300.00", payment_type=ptype), self.NOW)
+                self.assertIsNone(why)
+                self.assertEqual(ok["pay_text"], f"$300 {suffix}")
+                self.assertEqual(ok["pay_usd"], 300)
+                self.assertNotIn("hourly_usd", ok)
+
+    def test_fetch_two_pages_headers_and_redirect_guard(self):
+        p2 = "https://app.usebraintrust.com/api/jobs?page=2&page_size=100"
+        opener = FakeBraintrustOpener({
+            pc.BRAINTRUST_API_URL: bt_page([bt_job(i) for i in range(1, 16)], count=22, next_url=p2),
+            p2: bt_page([bt_job(i) for i in range(16, 23)], count=22, next_url=None),
+        })
+        jobs, complete, warning = pc.fetch_braintrust_jobs(opener=opener)
+        self.assertTrue(complete)
+        self.assertIsNone(warning)
+        self.assertEqual(len(jobs), 22)
+        self.assertEqual([r["url"] for r in opener.requests], [pc.BRAINTRUST_API_URL, p2])
+        for req in opener.requests:
+            self.assertEqual(req["timeout"], 20.0)
+            low_headers = {k.lower(): v for k, v in req["headers"].items()}
+            self.assertNotIn("authorization", low_headers)
+            self.assertEqual(low_headers["user-agent"], pc.BRAINTRUST_UA)
+
+        # Redirect handler allows same-host /api/jobs/ and blocks other hosts or schemes.
+        handler = pc._BraintrustRedirect()
+        req = urllib.request.Request(p2)
+        self.assertIsNotNone(handler.redirect_request(req, None, 301, "Moved", {}, "/api/jobs/?page=2&page_size=100"))
+        self.assertIsNone(handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/api/jobs?page=2"))
+        self.assertIsNone(handler.redirect_request(req, None, 302, "Found", {}, "http://app.usebraintrust.com/api/jobs?page=2"))
+        self.assertIsNone(handler.redirect_request(req, None, 302, "Found", {}, "https://app.usebraintrust.com/login"))
+        self.assertIsNone(handler.redirect_request(req, None, 302, "Found", {}, "https://app.usebraintrust.com:bad/api/jobs"))
+        self.assertIsNone(handler.redirect_request(req, None, 302, "Found", {}, "https://[::1/api/jobs"))
+
+    def test_fetch_failures_bad_next_oversize_timeout_non_json_count_mismatch_and_under_20(self):
+        p2 = "https://app.usebraintrust.com/api/jobs?page=2&page_size=100"
+        # Next link to another host or a malformed URL is refused and marks the read incomplete.
+        for bad_url in (
+            "https://other.example/api/jobs?page=2",
+            "https://app.usebraintrust.com:bad/api/jobs?page=2",
+            "https://[::1/api/jobs?page=2",
+        ):
+            with self.subTest(bad_url=bad_url):
+                bad_next = FakeBraintrustOpener({
+                    pc.BRAINTRUST_API_URL: bt_page([bt_job(1)], count=2, next_url=bad_url),
+                })
+                _, complete, warning = pc.fetch_braintrust_jobs(opener=bad_next)
+                self.assertFalse(complete)
+                self.assertIn("next page", warning)
+                self.assertEqual(len(bad_next.requests), 1)
+
+        # Page larger than 3 MB is refused.
+        huge = FakeBraintrustOpener({
+            pc.BRAINTRUST_API_URL: FakeBraintrustResponse(b"x" * (pc.BRAINTRUST_MAX_BYTES + 1)),
+        })
+        _, complete, warning = pc.fetch_braintrust_jobs(opener=huge)
+        self.assertFalse(complete)
+        self.assertIn("3 MB", warning)
+
+        # Timeout on page two makes the whole read incomplete.
+        slow_p2 = FakeBraintrustOpener({
+            pc.BRAINTRUST_API_URL: bt_page([bt_job(1)], count=2, next_url=p2),
+            p2: TimeoutError("timed out"),
+        })
+        _, complete, warning = pc.fetch_braintrust_jobs(opener=slow_p2)
+        self.assertFalse(complete)
+        self.assertIn("timed out", warning)
+        self.assertIn("page 2", warning)
+
+        # Non-JSON answer.
+        not_json = FakeBraintrustOpener({
+            pc.BRAINTRUST_API_URL: FakeBraintrustResponse(b"<html>bad gateway</html>"),
+        })
+        _, complete, warning = pc.fetch_braintrust_jobs(opener=not_json)
+        self.assertFalse(complete)
+        self.assertIn("JSON", warning)
+
+        # Count mismatch (duplicate id across pages or missing item).
+        mismatch = FakeBraintrustOpener({
+            pc.BRAINTRUST_API_URL: bt_page([bt_job(1), bt_job(2)], count=3, next_url=p2),
+            p2: bt_page([bt_job(2)], count=3, next_url=None),
+        })
+        _, complete, warning = pc.fetch_braintrust_jobs(opener=mismatch)
+        self.assertFalse(complete)
+        self.assertIn("reported 3 jobs", warning)
+
+        # More than 5 pages stops at 5 and marks incomplete.
+        pages = {}
+        for i in range(1, 7):
+            u = pc.BRAINTRUST_API_URL if i == 1 else f"https://app.usebraintrust.com/api/jobs?page={i}&page_size=100"
+            nxt = f"https://app.usebraintrust.com/api/jobs?page={i + 1}&page_size=100" if i < 6 else None
+            pages[u] = bt_page([bt_job(i)], count=6, next_url=nxt)
+        too_many = FakeBraintrustOpener(pages)
+        _, complete, warning = pc.fetch_braintrust_jobs(opener=too_many)
+        self.assertFalse(complete)
+        self.assertIn("more than 5 pages", warning)
+        self.assertEqual(len(too_many.requests), 5)
+
+        # Redirect or HTTP error from Braintrust marks the read incomplete.
+        redir = FakeBraintrustOpener({
+            pc.BRAINTRUST_API_URL: urllib.error.HTTPError(pc.BRAINTRUST_API_URL, 302, "Found", {}, None),
+        })
+        _, complete, warning = pc.fetch_braintrust_jobs(opener=redir)
+        self.assertFalse(complete)
+        self.assertIn("redirected", warning)
+
+        # Fewer than 20 jobs: complete read, keeps leads, warns so nothing expires.
+        small = FakeBraintrustOpener({
+            pc.BRAINTRUST_API_URL: bt_page([self.REAL_19303, self.REAL_19239], count=2, next_url=None),
+        })
+        leads, stats, warning = pc.braintrust_leads(now=self.NOW, opener=small)
+        self.assertTrue(stats["complete"])
+        self.assertEqual((stats["read"], stats["open_to_norway"], len(leads)), (2, 1, 1))
+        self.assertIn("only 2 jobs", warning)
+
+
+class BraintrustInPush(PushCase):
+    def _write_local_files(self, jobs_dir):
+        jobs_dir.mkdir(exist_ok=True)
+        now_s = pc.iso_z(pc.utc_now() - dt.timedelta(hours=2))
+        (jobs_dir / "braintrust_jobs.json").write_text(json.dumps([{
+            "id": "bt_99999", "title": "US Only Python Role From Stale File",
+            "url": "https://app.usebraintrust.com/jobs/99999/", "salary": "$90 USD (hourly)",
+            "job_type": "hourly", "status": "open", "first_seen": now_s, "last_seen": now_s, "full_time": False,
+        }]), encoding="utf-8")
+        (jobs_dir / "cinode_jobs.json").write_text(json.dumps([{
+            "id": "https://cinode.com/market/requests/1", "title": "Data Analyst",
+            "url": "https://cinode.com/market/requests/1", "salary": "",
+            "job_type": "contract", "status": "open", "first_seen": now_s, "last_seen": now_s, "full_time": False,
+        }]), encoding="utf-8")
+
+    def _twenty_jobs(self):
+        return [
+            BraintrustDirect.REAL_19303,
+            BraintrustDirect.REAL_18128,
+            BraintrustDirect.REAL_18226,
+            BraintrustDirect.REAL_18137,
+            BraintrustDirect.REAL_19239,
+            BraintrustDirect.REAL_US_CA,
+        ] + [bt_job(20000 + i, "US Only Software Role", locations=[{"custom_location": "united_states_only"}]) for i in range(14)]
+
+    def test_complete_read_ignores_local_file_sends_open_jobs_expires_only_new_braintrust_and_reports_counts(self):
+        jobs_dir = self.dir / "jobs"
+        self._write_local_files(jobs_dir)
+        fresh = pc.iso_z(pc.utc_now() - dt.timedelta(hours=1))
+        self.api.answers[("GET", "/api/leads?status=new&limit=200")] = lambda body, n: (200, {"leads": [
+            {"id": 10, "source": "braintrust", "external_id": "bt_19303", "status": "new", "title": "Still open", "seen_at": fresh},
+            {"id": 11, "source": "braintrust", "external_id": "bt_19239", "status": "new", "title": "US only gone", "seen_at": fresh},
+            {"id": 12, "source": "braintrust", "external_id": "bt_19400", "status": "applied", "title": "Applied US job", "seen_at": fresh},
+            {"id": 13, "source": "braintrust", "external_id": "bt_19401", "status": "skipped", "title": "Skipped job", "seen_at": fresh},
+            {"id": 14, "source": "mercor", "external_id": "m_1", "status": "new", "title": "Mercor job", "seen_at": fresh},
+            {"id": 15, "source": "cinode", "external_id": "c_1", "status": "new", "title": "Fresh cinode", "seen_at": fresh},
+        ]})
+        opener = FakeBraintrustOpener({pc.BRAINTRUST_API_URL: bt_page(self._twenty_jobs())})
+        with mock.patch.object(pc, "_BRAINTRUST_OPENER", opener):
+            code, r = self.push({"leads": []}, "--local-jobs", "--jobs-dir", str(jobs_dir))
+        self.assertEqual(code, 0)
+        self.assertEqual(r["warnings"], [])
+        posted = [l for req in self.api.requests if req["method"] == "POST" and req["path"] == "/api/leads" for l in req["body"]["leads"]]
+        bt_posted = [l for l in posted if l["source"] == "braintrust"]
+        self.assertEqual({l["external_id"] for l in bt_posted}, {"bt_19303", "bt_18128", "bt_18226", "bt_18137"})
+        self.assertEqual(r["local_jobs"]["skipped_lists"].get("braintrust"), "read directly from source")
+        patches = [(q["path"], q["body"]) for q in self.api.requests if q["method"] == "PATCH"]
+        self.assertEqual(patches, [("/api/leads/11", {"status": "expired"})])
+        self.assertEqual(r["braintrust"]["read"], 20)
+        self.assertEqual(r["braintrust"]["open_to_norway"], 4)
+        self.assertEqual(r["braintrust"]["sent"], 4)
+        self.assertEqual(r["braintrust"]["expired"], 1)
+        self.assertEqual(r["report"]["braintrust"], {"read": 20, "open_to_norway": 4, "sent": 4, "expired": 1})
+
+    def test_expiry_respects_per_run_limit(self):
+        jobs_dir = self.dir / "jobs"
+        jobs_dir.mkdir()
+        fresh = pc.iso_z(pc.utc_now() - dt.timedelta(hours=1))
+        board_rows = [{"id": i, "source": "braintrust", "external_id": f"bt_{9000 + i}", "status": "new", "title": f"Old {i}", "seen_at": fresh}
+                      for i in range(1, 121)]
+        self.api.answers[("GET", "/api/leads?status=new&limit=200")] = lambda body, n: (200, {"leads": board_rows})
+        opener = FakeBraintrustOpener({pc.BRAINTRUST_API_URL: bt_page(self._twenty_jobs())})
+        with mock.patch.object(pc, "_BRAINTRUST_OPENER", opener):
+            code, r = self.push({"leads": []}, "--local-jobs", "--jobs-dir", str(jobs_dir))
+        self.assertEqual(code, 0)
+        patches = [q for q in self.api.requests if q["method"] == "PATCH"]
+        self.assertEqual(len(patches), pc.MAX_EXPIRE)
+        self.assertEqual(r["braintrust"]["expired"], pc.MAX_EXPIRE)
+
+    def test_incomplete_read_sends_and_expires_nothing_for_braintrust_and_keeps_exit_code_zero(self):
+        jobs_dir = self.dir / "jobs"
+        self._write_local_files(jobs_dir)
+        old = pc.iso_z(pc.utc_now() - dt.timedelta(days=20))
+        self.api.answers[("GET", "/api/leads?status=new&limit=200")] = lambda body, n: (200, {"leads": [
+            {"id": 11, "source": "braintrust", "external_id": "bt_19239", "status": "new", "title": "Old bt", "seen_at": old},
+            {"id": 12, "source": "demand-watch", "external_id": "dw_1", "status": "new", "title": "Old tender", "seen_at": old},
+        ]})
+        opener = FakeBraintrustOpener({pc.BRAINTRUST_API_URL: TimeoutError("timed out")})
+        with mock.patch.object(pc, "_BRAINTRUST_OPENER", opener):
+            code, r = self.push({"leads": []}, "--local-jobs", "--jobs-dir", str(jobs_dir), "--expire-days", "14")
+        self.assertEqual(code, 0)
+        self.assertTrue(r["ok"])
+        posted = [l for req in self.api.requests if req["method"] == "POST" and req["path"] == "/api/leads" for l in req["body"]["leads"]]
+        self.assertEqual([l["source"] for l in posted], ["cinode"])
+        patches = [q["path"] for q in self.api.requests if q["method"] == "PATCH"]
+        self.assertEqual(patches, ["/api/leads/12"])  # demand-watch expires, braintrust does not
+        self.assertEqual(r["braintrust"]["sent"], 0)
+        self.assertEqual(r["braintrust"]["expired"], 0)
+        self.assertTrue(any("Braintrust timed out" in w for w in r["warnings"]))
+
+        # A malformed next URL also skips only Braintrust with a warning and keeps exit code 0.
+        self.api.requests.clear()
+        bad_next = FakeBraintrustOpener({
+            pc.BRAINTRUST_API_URL: bt_page([bt_job(1)], count=2, next_url="https://app.usebraintrust.com:bad/api/jobs?page=2"),
+        })
+        with mock.patch.object(pc, "_BRAINTRUST_OPENER", bad_next):
+            code2, r2 = self.push({"leads": []}, "--local-jobs", "--jobs-dir", str(jobs_dir))
+        self.assertEqual(code2, 0)
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["braintrust"]["sent"], 0)
+        self.assertTrue(any("next page" in w for w in r2["warnings"]))
+
+    def test_under_twenty_jobs_warns_and_expires_nothing_for_braintrust(self):
+        jobs_dir = self.dir / "jobs"
+        self._write_local_files(jobs_dir)
+        old = pc.iso_z(pc.utc_now() - dt.timedelta(days=20))
+        self.api.answers[("GET", "/api/leads?status=new&limit=200")] = lambda body, n: (200, {"leads": [
+            {"id": 11, "source": "braintrust", "external_id": "bt_19239", "status": "new", "title": "Old bt", "seen_at": old},
+        ]})
+        opener = FakeBraintrustOpener({
+            pc.BRAINTRUST_API_URL: bt_page([BraintrustDirect.REAL_19303, BraintrustDirect.REAL_19239], count=2),
+        })
+        with mock.patch.object(pc, "_BRAINTRUST_OPENER", opener):
+            code, r = self.push({"leads": []}, "--local-jobs", "--jobs-dir", str(jobs_dir), "--expire-days", "14")
+        self.assertEqual(code, 0)
+        self.assertEqual([q for q in self.api.requests if q["method"] == "PATCH"], [])
+        self.assertEqual(r["braintrust"]["sent"], 1)
+        self.assertEqual(r["braintrust"]["expired"], 0)
+        self.assertTrue(any("only 2 jobs" in w for w in r["warnings"]))
+
+    def test_dry_run_reads_braintrust_lists_only_open_jobs_and_expires_nothing(self):
+        jobs_dir = self.dir / "jobs"
+        self._write_local_files(jobs_dir)
+        opener = FakeBraintrustOpener({pc.BRAINTRUST_API_URL: bt_page(self._twenty_jobs())})
+        with mock.patch.object(pc, "_BRAINTRUST_OPENER", opener):
+            code, r = self.push({"leads": []}, "--local-jobs", "--jobs-dir", str(jobs_dir), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.api.requests, [])
+        self.assertEqual(len(opener.requests), 1)
+        would_leads = r["would_send"][0]["body"]["leads"]
+        bt_would = [l for l in would_leads if l["source"] == "braintrust"]
+        self.assertEqual({l["external_id"] for l in bt_would}, {"bt_19303", "bt_18128", "bt_18226", "bt_18137"})
+        self.assertEqual(r["braintrust"]["read"], 20)
+        self.assertEqual(r["braintrust"]["open_to_norway"], 4)
+        self.assertEqual(r["braintrust"]["sent"], 0)
+        self.assertEqual(r["braintrust"]["expired"], 0)
+        expiry_entry = [w for w in r["would_send"] if w["path"].startswith("/api/leads?")][0]
+        self.assertEqual(expiry_entry["note"], "then PATCH new Braintrust leads absent from today's list to expired")
+
+        with mock.patch.object(pc, "_BRAINTRUST_OPENER", opener):
+            code2, r2 = self.push({"leads": []}, "--local-jobs", "--jobs-dir", str(jobs_dir), "--expire-days", "14", "--dry-run")
+        self.assertEqual(code2, 0)
+        expiry_entry2 = [w for w in r2["would_send"] if w["path"].startswith("/api/leads?")][0]
+        self.assertEqual(
+            expiry_entry2["note"],
+            "then PATCH new loop leads not shown for 14 days and new Braintrust leads absent from today's list to expired",
+        )
 
 
 class OtherProfessionFilter(unittest.TestCase):
@@ -725,6 +1228,19 @@ class OtherProfessionFilter(unittest.TestCase):
         lead_, reason = pc.job_lead("cinode", self.job("Solution Architect - Data Platform", salary=""), self.NOW)
         self.assertIsNone(reason)
         self.assertEqual(lead_["kind"], "consulting")
+
+    def test_judge_stays_in_and_magistrate_stays_out(self):
+        judge_title = "AI Image and Video Judge: Spot the Flaws, Pick the Winner"
+        self.assertFalse(pc.is_other_profession(judge_title))
+        kept, why = pc.job_lead("braintrust", self.job(judge_title, salary="$40 an hour", job_type="hourly"), self.NOW)
+        self.assertIsNone(why)
+        self.assertEqual(kept["title"], judge_title)
+
+        magistrate_title = "Magistrate - AI Evaluation"
+        self.assertTrue(pc.is_other_profession(magistrate_title))
+        dropped, why_m = pc.job_lead("braintrust", self.job(magistrate_title, salary="$80 an hour", job_type="hourly"), self.NOW)
+        self.assertIsNone(dropped)
+        self.assertEqual(why_m, "another profession")
 
 
 if __name__ == "__main__":

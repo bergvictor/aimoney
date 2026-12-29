@@ -118,7 +118,7 @@ export const OTHER_PROFESSION_TERMS = [
   "caseworker", "hospice", "personal care", "foster care",
   "lawyer", "lawyers", "attorney", "attorneys", "paralegal", "paralegals",
   "litigator", "litigation", "legal", "law", "juris doctor", "barrister", "solicitor",
-  "notary", "judge", "magistrate", "advokat", "jurist", "patent attorney", "patent agent",
+  "notary", "magistrate", "advokat", "jurist", "patent attorney", "patent agent",
   "accounting", "accountant", "accountants", "bookkeeper", "bookkeepers", "bookkeeping",
   "quickbooks", "xero", "cpa", "cfa", "actuary", "actuarial", "auditor", "auditors",
   "tax preparer", "tax specialist", "tax advisor", "tax accountant", "taxation",

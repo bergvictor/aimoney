@@ -808,9 +808,16 @@ describe("other-profession filter and parity with scripts/push_cockpit.py", () =
     assert.equal(leadFit({ kind: "labeling", text: "Principal Coding Annotator / LLM Evaluation Engineer", remote: true }).fit, 9);
     assert.equal(leadFit({ kind: "labeling", text: "Senior Software Engineer - Python / TypeScript", remote: true }).fit, 9);
     assert.equal(leadFit({ kind: "labeling", text: "Data & Analytics Engineer", remote: true }).fit, 7);
-    for (const okTitle of ["Software Architect - AI Evaluation", "Data Architect", "Solution Architect", "Data Warehouse Engineer"]) {
-      assert.equal(isOtherProfession(okTitle), false, `${okTitle} is not a building trade`);
+    for (const okTitle of [
+      "Software Architect - AI Evaluation",
+      "Data Architect",
+      "Solution Architect",
+      "Data Warehouse Engineer",
+      "AI Image and Video Judge: Spot the Flaws, Pick the Winner",
+    ]) {
+      assert.equal(isOtherProfession(okTitle), false, `${okTitle} must stay in`);
     }
+    assert.ok(leadFit({ kind: "labeling", text: "AI Image and Video Judge: Spot the Flaws, Pick the Winner", role: "AI Image and Video Judge: Spot the Flaws, Pick the Winner", remote: true }).fit >= 5);
     for (const otherTrade of [
       "Licensed Architect - AI Training",
       "High School Teacher - AI Evaluation",
@@ -819,6 +826,7 @@ describe("other-profession filter and parity with scripts/push_cockpit.py", () =
       "Real Estate Broker - AI Training",
       "Social Worker - AI Evaluation",
       "Account Executive - AI Agent Evaluation",
+      "Magistrate - AI Evaluation",
     ]) {
       assert.equal(isOtherProfession(otherTrade), true, `${otherTrade} must be filtered`);
       assert.deepEqual(leadFit({ kind: "labeling", text: otherTrade, role: otherTrade, remote: true }), { fit: 3, fit_note: "Needs another profession." }, otherTrade);

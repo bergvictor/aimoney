@@ -115,7 +115,8 @@ pythonw.exe scripts/push_cockpit.py --in payload.json --out result.json \
   result file gets `ok`, `money`, `leads`, `expired`, `today`, `report` (money
   this month and the top 5 leads), `warnings` and `errors`; the exit code is 1
   when a request failed or a money event was refused. `--dry-run` checks
-  everything and writes what it would send, with no network.
+  everything and writes what it would send without touching the cockpit API
+  (with `--local-jobs`, Braintrust's public jobs list is still read).
 - `--expire-days 14` moves the loop's own new leads that no source has shown
   for 14 days to expired, as the worker does for its sources, so closed roles
   and old invites leave Today. A lead listed again comes back as new; worker
@@ -138,7 +139,14 @@ pythonw.exe scripts/push_cockpit.py --in payload.json --out result.json \
 For unattended runs without a console window, `scripts/daily_update.py` reads a
 private settings file outside this repository (template in
 `scripts/daily_update.example.json`), checks fresh payments when available, and
-runs the local job push with expiry. It writes `last-run.json` and a 200-line
+runs the local job push with expiry. With `--local-jobs`, Braintrust is read
+directly from its public jobs list instead of the local job file so its country
+rule is kept. A freelance job counts only when its location list is empty,
+includes Norway, or allows Europe or worldwide work, with hourly pay from 25
+dollars or project and task pay from 300 dollars. After a complete read of at
+least 20 jobs, new Braintrust rows on the board that are no longer in the list
+leave the same day; if the read is incomplete, nothing is sent or expired for
+Braintrust and a warning is recorded. It writes `last-run.json` and a 200-line
 `runs.log` next to the settings file without ever storing the token. On
 Windows, `scripts/register_daily_update.ps1` registers or removes the scheduled
 task `\AIMoney\DailyUpdate` to run it at 07:40 and 15:40 under normal user

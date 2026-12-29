@@ -19,7 +19,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import daily_update as du  # noqa: E402
 import push_cockpit as pc  # noqa: E402
-from test_push_cockpit import FakeApi, TODAY, TOKEN as DUMMY_AUTH, sale  # noqa: E402
+from test_push_cockpit import (  # noqa: E402
+    BraintrustDirect, FakeApi, FakeBraintrustOpener, TODAY, TOKEN as DUMMY_AUTH, bt_job, bt_page, sale,
+)
 
 
 class DailyUpdateTests(unittest.TestCase):
@@ -34,10 +36,13 @@ class DailyUpdateTests(unittest.TestCase):
         self.api = FakeApi()
         self.addCleanup(self.api.close)
         self.now = dt.datetime(2026, 12, 29, 7, 40, tzinfo=dt.timezone.utc)
+        bt_closed = [bt_job(5000 + i, "US Only Python Role", locations=[{"custom_location": "united_states_only"}]) for i in range(20)]
+        self.bt_opener = FakeBraintrustOpener({pc.BRAINTRUST_API_URL: bt_page(bt_closed)})
         for patch in (
             mock.patch.object(pc, "DEV_VARS", self.dir / "absent.dev.vars"),
             mock.patch.object(pc, "RETRY_DELAY", 0),
             mock.patch.object(pc, "utc_now", return_value=self.now),
+            mock.patch.object(pc, "_BRAINTRUST_OPENER", self.bt_opener),
             mock.patch.dict(os.environ, {"AIMONEY_ADMIN_TOKEN": DUMMY_AUTH}),
         ):
             patch.start()
@@ -101,6 +106,7 @@ class DailyUpdateTests(unittest.TestCase):
         self.assertEqual(summary["money_added"], 1)
         self.assertEqual(summary["jobs_sent"], 1)
         self.assertEqual(summary["jobs_expired"], 1)
+        self.assertEqual(summary["braintrust"], {"read": 20, "open_to_norway": 0, "sent": 0, "expired": 1})
         self.assertEqual(summary["warnings"], [])
         self.assertEqual(summary["errors"], [])
 
@@ -108,8 +114,35 @@ class DailyUpdateTests(unittest.TestCase):
         self.assertEqual(last_run, summary)
         log_lines = (self.state_dir / "runs.log").read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(log_lines), 1)
-        self.assertIn("ok payments=yes money_added=1 jobs_sent=1 jobs_expired=1", log_lines[0])
+        self.assertIn(
+            "ok payments=yes money_added=1 jobs_sent=1 jobs_expired=1 braintrust_read=20 braintrust_open=0 braintrust_sent=0 braintrust_expired=1",
+            log_lines[0],
+        )
         self.assertFalse((self.state_dir / "daily-update.lock").exists())
+
+    def test_braintrust_counts_and_incomplete_warning_in_daily_summary(self):
+        jobs = [BraintrustDirect.REAL_19303, BraintrustDirect.REAL_18128] + [
+            bt_job(6000 + i, "US Only Role", locations=[{"custom_location": "united_states_only"}]) for i in range(18)
+        ]
+        cfg = self.write_config()
+        with mock.patch.object(pc, "_BRAINTRUST_OPENER", FakeBraintrustOpener({pc.BRAINTRUST_API_URL: bt_page(jobs)})):
+            code, summary, _ = self.run_update(cfg)
+        self.assertEqual(code, 0)
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["jobs_sent"], 3)
+        self.assertEqual(summary["braintrust"], {"read": 20, "open_to_norway": 2, "sent": 2, "expired": 1})
+        log_lines = (self.state_dir / "runs.log").read_text(encoding="utf-8").splitlines()
+        self.assertIn("braintrust_read=20 braintrust_open=2 braintrust_sent=2 braintrust_expired=1", log_lines[-1])
+
+        # Incomplete Braintrust read warns, does not expire row 77, and keeps exit code 0.
+        with mock.patch.object(pc, "_BRAINTRUST_OPENER", FakeBraintrustOpener({pc.BRAINTRUST_API_URL: TimeoutError("timed out")})):
+            code2, summary2, _ = self.run_update(cfg)
+        self.assertEqual(code2, 0)
+        self.assertTrue(summary2["ok"])
+        self.assertEqual(summary2["jobs_sent"], 1)
+        self.assertEqual(summary2["jobs_expired"], 0)
+        self.assertEqual(summary2["braintrust"], {"read": 0, "open_to_norway": 0, "sent": 0, "expired": 0})
+        self.assertTrue(any("Braintrust timed out" in w for w in summary2["warnings"]))
 
     def test_failing_payments_command_warns_and_still_pushes(self):
         cfg = self.write_config(payments_command=[sys.executable, "-c", "import sys; sys.exit(2)"])

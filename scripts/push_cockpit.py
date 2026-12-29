@@ -15,10 +15,12 @@ count never goes missing quietly; refused leads only show in leads.rejected.
 
 --payments adds the Lemon Squeezy sales and refunds the LEVITIN payment
 watcher verified, with the amounts copied exactly. --local-jobs adds open
-roles from freelance_automation's job files (rules at local_job_leads).
---expire-days N moves the loop's own new leads that no source has shown for
-N days to expired, as the worker does for its sources (expire_stale).
---dry-run checks everything and writes what it would send, with no network.
+roles from freelance_automation's job files (rules at local_job_leads) and
+reads Braintrust directly from its public jobs list so its country rule is
+kept. --expire-days N moves the loop's own new leads that no source has shown
+for N days to expired, as the worker does for its sources (expire_stale).
+--dry-run checks everything and writes what it would send without touching the
+cockpit API (with --local-jobs, Braintrust's public list is still read).
 
 The admin token comes from AIMONEY_ADMIN_TOKEN, else from the ADMIN_TOKEN
 line of the repo's .dev.vars. It only travels in the Authorization header:
@@ -32,6 +34,7 @@ import datetime as dt
 import email.utils
 import http.client
 import json
+import math
 import os
 import re
 import sys
@@ -279,12 +282,23 @@ MAX_AGE = dt.timedelta(days=3)
 PER_SOURCE = 25
 MAX_JOBS = 120
 MIN_GIG_HOURLY = 25  # USD; below this a gig is not worth his hour
+MIN_FIXED_PAY = 300  # USD; lowest project or task pay for Braintrust
 USD_PER = {"USD": 1.0, "GBP": 1.3, "EUR": 1.15, "NOK": 0.095}  # ranking rates, as in lib.js
+
+BRAINTRUST_API_URL = "https://app.usebraintrust.com/api/jobs/?page=1&page_size=100"
+BRAINTRUST_HOST = "app.usebraintrust.com"
+BRAINTRUST_PATH = "/api/jobs"
+BRAINTRUST_MAX_PAGES = 5
+BRAINTRUST_TIMEOUT = 20.0
+BRAINTRUST_MAX_BYTES = 3 * 1024 * 1024
+BRAINTRUST_MIN_JOBS = 20
+BRAINTRUST_UA = "job-list-reader/1.0"
+BRAINTRUST_WORLD_CUSTOM = frozenset({"anywhere", "worldwide", "global"})
 
 _FULL_TIME = re.compile(r"full[ _-]?time|permanent|unbefristet|festanst|fast stilling|\bfte\b", re.I)
 _CONTRACT = re.compile(r"contract|freelanc|part[ _-]?time|hourly|temporary|\bgig\b", re.I)
 _SALARY = re.compile(r"/\s*(?:yr|year|annum|mo|month)\b|\bper\s+(?:year|annum|month)\b|\bannual|\byearly\b|\bmonthly\b|\bp\.?a\.?$", re.I)
-_HOURLY = re.compile(r"\(hourly\)|/\s*(?:hr|hour|h)\b|\bper\s+hour\b|\bhourly\b", re.I)
+_HOURLY = re.compile(r"\(hourly\)|/\s*(?:hr|hour|h)\b|\b(?:per|an?)\s+hour\b|\bhourly\b", re.I)
 _CODE = re.compile(r"\b(USD|EUR|GBP|NOK|SEK|DKK|CHF|CAD|AUD|NZD|SGD|HKD|INR|PLN|MXN|BRL|ZAR|JPY)\b", re.I)
 _SYMBOLS = {"£": "GBP", "€": "EUR", "₹": "INR", "$": "USD"}
 _AMOUNT = re.compile(r"(\d{1,3}(?:[,   ]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s?([kK])(?![A-Za-z]))?")
@@ -341,7 +355,7 @@ OTHER_PROFESSION_TERMS = (
     "caseworker", "hospice", "personal care", "foster care",
     "lawyer", "lawyers", "attorney", "attorneys", "paralegal", "paralegals",
     "litigator", "litigation", "legal", "law", "juris doctor", "barrister", "solicitor",
-    "notary", "judge", "magistrate", "advokat", "jurist", "patent attorney", "patent agent",
+    "notary", "magistrate", "advokat", "jurist", "patent attorney", "patent agent",
     "accounting", "accountant", "accountants", "bookkeeper", "bookkeepers", "bookkeeping",
     "quickbooks", "xero", "cpa", "cfa", "actuary", "actuarial", "auditor", "auditors",
     "tax preparer", "tax specialist", "tax advisor", "tax accountant", "taxation",
@@ -524,6 +538,9 @@ def job_lead(source, job, now):
         return None, "pay in a currency the cockpit cannot rank"
     lang = bool(_MY_LANG.search(title))
     board = source not in CONSULTING_SOURCES and source not in GIG_SOURCES
+    fixed_gig = job_type.strip().lower() in ("fixed_project", "per_task")
+    if fixed_gig and pay.get("pay_usd", 0) < MIN_FIXED_PAY:
+        return None, f"pay under USD {MIN_FIXED_PAY}"
     if _LABELING.search(title) or (_LANG_WORK.search(title) and lang):
         if _OTHER_LANG.search(title) and not lang:
             return None, "needs a language he does not list"
@@ -533,10 +550,11 @@ def job_lead(source, job, now):
     elif source in CONSULTING_SOURCES and _skills(title):
         kind = "consulting"
     elif source in GIG_SOURCES and _skills(title):
-        if not pay.get("hourly_usd"):
-            return None, "gig without an hourly rate"
-        if pay["hourly_usd"] < MIN_GIG_HOURLY:
-            return None, f"gig under USD {MIN_GIG_HOURLY} an hour"
+        if not fixed_gig:
+            if not pay.get("hourly_usd"):
+                return None, "gig without an hourly rate"
+            if pay["hourly_usd"] < MIN_GIG_HOURLY:
+                return None, f"gig under USD {MIN_GIG_HOURLY} an hour"
         kind = "gig"
     else:
         return None, "not labeling, consulting or a skills match"
@@ -548,7 +566,7 @@ def job_lead(source, job, now):
     return lead, None
 
 
-def local_job_leads(jobs_dir=JOBS_DIR, now=None):
+def local_job_leads(jobs_dir=JOBS_DIR, now=None, skip_sources=()):
     """(leads, stats) for open roles in freelance_automation's
     <source>_jobs.json files: status open and last seen in the last 3 days,
     then AI-labeling and expert roles, consulting assignments and well-paid
@@ -561,6 +579,7 @@ def local_job_leads(jobs_dir=JOBS_DIR, now=None):
     if not folder.is_dir():
         stats["error"] = f"jobs folder not found: {folder}"
         return [], stats
+    extra_skip = {one_line(s).lower() for s in (skip_sources or ())}
 
     def count(reason, n=1):
         stats["skipped"][reason] = stats["skipped"].get(reason, 0) + n
@@ -570,6 +589,9 @@ def local_job_leads(jobs_dir=JOBS_DIR, now=None):
         source = path.name[: -len("_jobs.json")].lower().replace("_", "-")
         if source in WORKER_SOURCES or source in SKIP_SOURCES:
             stats["skipped_lists"][source] = "the worker collects it" if source in WORKER_SOURCES else "bidding marketplace"
+            continue
+        if source in extra_skip:
+            stats["skipped_lists"][source] = "read directly from source"
             continue
         try:
             jobs = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -602,6 +624,348 @@ def local_job_leads(jobs_dir=JOBS_DIR, now=None):
         stats["by_source"][lead["source"]] = stats["by_source"].get(lead["source"], 0) + 1
     stats["added"] = len(leads)
     return leads, stats
+
+
+# ---- Braintrust public jobs list ----
+
+_SKILL_LABELS = {
+    "python": "Python",
+    "data": "data",
+    "ai": "AI",
+    "automation": "automation",
+    "web": "web",
+}
+
+
+def _valid_braintrust_url(url) -> bool:
+    if not isinstance(url, str):
+        return False
+    s = url.strip()
+    if not s or any(c.isspace() or ord(c) < 32 for c in s):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(s)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and (parts.hostname or "").lower() == BRAINTRUST_HOST
+        and port is None
+        and parts.username is None
+        and parts.password is None
+        and parts.path in (BRAINTRUST_PATH, BRAINTRUST_PATH + "/")
+    )
+
+
+class _BraintrustRedirect(urllib.request.HTTPRedirectHandler):
+    # Follow redirects only when they stay on Braintrust's own jobs endpoint.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            target = urllib.parse.urljoin(req.full_url, newurl)
+        except ValueError:
+            return None
+        if not _valid_braintrust_url(target):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+_BRAINTRUST_OPENER = urllib.request.build_opener(_BraintrustRedirect)
+
+
+def _read_bounded(fp, max_bytes: int) -> bytes | None:
+    chunks = []
+    total = 0
+    while True:
+        chunk = fp.read(min(65536, max_bytes + 1 - total))
+        if not chunk:
+            return b"".join(chunks)
+        total += len(chunk)
+        if total > max_bytes:
+            return None
+        chunks.append(chunk)
+
+
+def _braintrust_job_id(job) -> str | None:
+    if not isinstance(job, dict):
+        return None
+    raw = job.get("id")
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int) and raw > 0:
+        return str(raw)
+    if isinstance(raw, str):
+        s = raw.strip()
+        if re.fullmatch(r"[1-9]\d*", s):
+            return s
+    return None
+
+
+def fetch_braintrust_jobs(
+    opener=None,
+    timeout: float = BRAINTRUST_TIMEOUT,
+    max_pages: int = BRAINTRUST_MAX_PAGES,
+    max_bytes: int = BRAINTRUST_MAX_BYTES,
+) -> tuple[list[dict], bool, str | None]:
+    """(jobs, complete, warning). Reads every page of Braintrust's public list
+    within page, time and size limits. Returns complete=True only when every
+    page was read and the number of distinct jobs matches count."""
+    active_opener = _BRAINTRUST_OPENER if opener is None else opener
+    headers = {"Accept": "application/json", "User-Agent": BRAINTRUST_UA}
+    url = BRAINTRUST_API_URL
+    visited = set()
+    jobs_by_id: dict[str, dict] = {}
+    expected_count = None
+
+    def fail(reason: str):
+        return list(jobs_by_id.values()), False, f"{reason}, so Braintrust was skipped in this run."
+
+    for page in range(1, max_pages + 1):
+        visited.add(url)
+        req = urllib.request.Request(url, method="GET", headers=headers)
+        try:
+            with active_opener.open(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", 200)
+                if status != 200:
+                    return fail(f"Braintrust returned HTTP {status} on page {page}")
+                final_url = resp.geturl() if hasattr(resp, "geturl") else None
+                if final_url and not _valid_braintrust_url(final_url):
+                    return fail(f"Braintrust redirected to another address on page {page}")
+                raw = _read_bounded(resp, max_bytes)
+        except urllib.error.HTTPError as e:
+            if 300 <= e.code < 400:
+                return fail(f"Braintrust redirected to another address on page {page}")
+            return fail(f"Braintrust returned HTTP {e.code} on page {page}")
+        except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            reason = getattr(e, "reason", None) or e
+            if isinstance(e, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+                return fail(f"Braintrust timed out on page {page}")
+            return fail(f"Could not reach Braintrust on page {page}")
+
+        if raw is None:
+            return fail(f"Braintrust page {page} was larger than 3 MB")
+        try:
+            data = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            return fail(f"Braintrust returned invalid JSON on page {page}")
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            return fail(f"Braintrust returned an unexpected response on page {page}")
+        count = data.get("count")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            return fail(f"Braintrust returned an unexpected count on page {page}")
+        if expected_count is None:
+            expected_count = count
+        elif count != expected_count:
+            return fail(f"Braintrust job count changed from {expected_count} to {count} during the read")
+
+        for item in data["results"]:
+            jid = _braintrust_job_id(item)
+            if jid is None:
+                return fail(f"Braintrust returned a job without a valid id on page {page}")
+            jobs_by_id[jid] = item
+
+        next_url = data.get("next")
+        if next_url is None or next_url == "":
+            break
+        if not isinstance(next_url, str) or not _valid_braintrust_url(next_url):
+            return fail(f"Braintrust returned an unexpected next page link on page {page}")
+        next_clean = next_url.strip()
+        if next_clean in visited:
+            return fail(f"Braintrust returned a repeated page link on page {page}")
+        if page == max_pages:
+            return fail(f"Braintrust had more than {max_pages} pages")
+        url = next_clean
+
+    jobs = list(jobs_by_id.values())
+    if expected_count is None or len(jobs) != expected_count:
+        return fail(f"Braintrust reported {expected_count} jobs but returned {len(jobs)} different jobs")
+    return jobs, True, None
+
+
+def braintrust_location(job) -> tuple[bool, str]:
+    """(open_to_norway, note_or_reason). Empty locations means anywhere.
+    A location that cannot be understood does not open a job."""
+    if not isinstance(job, dict) or "locations" not in job:
+        return False, "only for other countries"
+    locations = job["locations"]
+    if not isinstance(locations, list):
+        return False, "only for other countries"
+    if len(locations) == 0:
+        return True, "Open to people everywhere."
+    has_no = False
+    has_world = False
+    has_europe = False
+    for entry in locations:
+        if not isinstance(entry, dict):
+            continue
+        country = entry.get("country")
+        if isinstance(country, str) and country.strip().upper() == "NO":
+            has_no = True
+        custom = entry.get("custom_location")
+        if isinstance(custom, str):
+            low = custom.strip().lower()
+            if low in BRAINTRUST_WORLD_CUSTOM:
+                has_world = True
+            elif low == "europe":
+                has_europe = True
+    if has_no:
+        return True, "Open to people in Norway."
+    if has_world:
+        return True, "Open to people everywhere."
+    if has_europe:
+        return True, "Open to people in Europe."
+    return False, "only for other countries"
+
+
+def _parse_usd(value) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        n = float(value)
+    elif isinstance(value, str):
+        s = value.strip().replace(",", "")
+        if not s:
+            return None
+        try:
+            n = float(s)
+        except ValueError:
+            return None
+    else:
+        return None
+    return n if math.isfinite(n) and n > 0 else None
+
+
+def _fmt_usd(amount: float) -> str:
+    rounded = round(amount, 2)
+    if rounded.is_integer():
+        return f"{int(rounded):,}"
+    return f"{rounded:,.2f}"
+
+
+def braintrust_pay_text(job) -> tuple[str, str]:
+    """(pay_text, job_type_for_lead) for a Braintrust API job."""
+    lo = _parse_usd(job.get("budget_minimum_usd"))
+    hi = _parse_usd(job.get("budget_maximum_usd"))
+    nums = [n for n in (lo, hi) if n is not None]
+    if nums:
+        a, b = min(nums), max(nums)
+        amount = f"${_fmt_usd(a)}" if a == b else f"${_fmt_usd(a)}\u2013{_fmt_usd(b)}"
+    else:
+        amount = ""
+    payment_type = one_line(job.get("payment_type")).lower()
+    if payment_type == "hourly":
+        return (f"{amount} an hour" if amount else ""), "hourly"
+    if payment_type == "fixed_project":
+        return (f"{amount} for the project" if amount else ""), "fixed_project"
+    if payment_type == "per_task":
+        return (f"{amount} per task" if amount else ""), "per_task"
+    if payment_type in ("annual", "yearly", "salary", "monthly"):
+        unit = "per month" if payment_type == "monthly" else "per year"
+        return (f"{amount} {unit}" if amount else ""), payment_type
+    return amount, "freelance"
+
+
+def _braintrust_why(title: str, kind: str, lang: bool) -> str:
+    parts = []
+    if lang:
+        low = title.lower()
+        if re.search(r"norwegian|norsk|bokm[aå]l|nynorsk", low):
+            parts.append("Norwegian")
+        elif "russian" in low:
+            parts.append("Russian")
+        else:
+            parts.append("Nordic language")
+    for name in _skills(title):
+        parts.append(_SKILL_LABELS[name])
+    if not parts:
+        parts.append("Labeling" if kind == "labeling" else "Freelance work")
+    first = parts[0]
+    if first and first[0].islower():
+        parts[0] = first[0].upper() + first[1:]
+    return ", ".join(parts)
+
+
+def braintrust_job_lead(job, now, location_note: str | None = None):
+    """(lead, None) or (None, reason) for one Braintrust API job."""
+    if location_note is None:
+        is_open, location_note = braintrust_location(job)
+        if not is_open:
+            return None, location_note
+    jid = _braintrust_job_id(job)
+    if jid is None:
+        return None, "no valid job id"
+    bt_job_type = one_line(job.get("job_type")).lower()
+    if bt_job_type != "freelance":
+        return None, "full-time employment" if bt_job_type == "direct_hire" else "not freelance"
+    payment_type = one_line(job.get("payment_type")).lower()
+    if payment_type in ("annual", "yearly", "salary", "monthly"):
+        return None, "a salary, so employment"
+    pay_text, lead_job_type = braintrust_pay_text(job)
+    mapped = {
+        "id": f"bt_{jid}",
+        "title": one_line(job.get("title")),
+        "url": f"https://app.usebraintrust.com/jobs/{jid}/",
+        "salary": pay_text,
+        "job_type": lead_job_type,
+        "status": "open",
+        "first_seen": one_line(job.get("created")),
+        "last_seen": iso_z(now),
+        "full_time": False,
+    }
+    lead, why = job_lead("braintrust", mapped, now)
+    if lead is None:
+        return None, why
+    lang = bool(_MY_LANG.search(lead["title"]))
+    lead["fit_note"] = f"{_braintrust_why(lead['title'], lead['kind'], lang)}. {location_note}"
+    return lead, None
+
+
+def braintrust_leads(
+    now=None,
+    opener=None,
+    timeout: float = BRAINTRUST_TIMEOUT,
+    max_pages: int = BRAINTRUST_MAX_PAGES,
+    max_bytes: int = BRAINTRUST_MAX_BYTES,
+) -> tuple[list[dict], dict, str | None]:
+    """(leads, stats, warning) from Braintrust's public API."""
+    now = now or utc_now()
+    jobs, complete, warning = fetch_braintrust_jobs(opener=opener, timeout=timeout, max_pages=max_pages, max_bytes=max_bytes)
+    stats = {
+        "complete": complete,
+        "read": len(jobs),
+        "open_to_norway": 0,
+        "checked": 0,
+        "sent": 0,
+        "expired": 0,
+        "skipped": {},
+    }
+    if not complete:
+        return [], stats, warning
+
+    def count(reason, n=1):
+        stats["skipped"][reason] = stats["skipped"].get(reason, 0) + n
+
+    picked = {}
+    for job in jobs:
+        is_open, loc_note = braintrust_location(job)
+        if not is_open:
+            count(loc_note)
+            continue
+        stats["open_to_norway"] += 1
+        lead, why = braintrust_job_lead(job, now, location_note=loc_note)
+        if lead is None:
+            count(why)
+            continue
+        picked.setdefault(lead["external_id"], (lead["fit"], one_line(job.get("created")), lead))
+
+    best = sorted(picked.values(), key=lambda t: (t[0], t[1]), reverse=True)
+    if len(best) > PER_SOURCE:
+        count("over the per-list cap", len(best) - PER_SOURCE)
+    leads = [lead for _, _, lead in best[:PER_SOURCE]]
+    stats["checked"] = len(leads)
+    if len(jobs) < BRAINTRUST_MIN_JOBS:
+        warning = f"Braintrust returned only {len(jobs)} jobs, so old Braintrust leads were not expired."
+    return leads, stats, warning
 
 
 # ---- HTTP ----
@@ -688,24 +1052,49 @@ def _batches(items, size):
         yield items[i:i + size]
 
 
-def expire_stale(call, result, days, now) -> bool:
+def expire_stale(call, result, days, now, *, skip_sources=(), braintrust_keep_ids=None) -> bool:
     """Leads this loop pushed that no source has shown for `days` days go to
     expired, as the worker does for its own sources after 14 days, so closed
     roles and old invites leave Today; a lead listed again comes back as new.
-    Only status new, among the 200 best ranked (far more than Today shows),
-    never a worker source or a lead typed in by hand. False when later calls
-    would fail the same way."""
+    When braintrust_keep_ids is given (after a complete Braintrust read of at
+    least 20 jobs), any new Braintrust row not in that set also expires right
+    away. Only status new, among the 200 best ranked (far more than Today
+    shows), never a worker source or a lead typed in by hand. False when later
+    calls would fail the same way."""
     status, body = call("GET", f"/api/leads?status=new&limit={MAX_BATCH}", None, 0)
     if status is None:
         return False
     if status != 200 or not isinstance(body, dict) or not isinstance(body.get("leads"), list):
         result["errors"].append(_http_error("GET", "/api/leads", status, body))
         return not _stops(status, body)
-    cutoff = now - dt.timedelta(days=days)
-    keep = WORKER_SOURCES | {"manual"}
-    stale = [l for l in body["leads"] if isinstance(l, dict) and isinstance(l.get("id"), int)
-             and one_line(l.get("source")).lower() not in keep and (parse_time(l.get("seen_at")) or now) < cutoff]
-    for l in stale[:MAX_EXPIRE]:
+    cutoff = now - dt.timedelta(days=days) if days > 0 else None
+    keep = WORKER_SOURCES | {"manual"} | {one_line(s).lower() for s in skip_sources}
+    to_expire = []
+    seen_ids = set()
+    for l in body["leads"]:
+        if not isinstance(l, dict):
+            continue
+        row_id = l.get("id")
+        if not isinstance(row_id, int) or isinstance(row_id, bool) or row_id in seen_ids:
+            continue
+        row_status = one_line(l.get("status")).lower()
+        if row_status and row_status != "new":
+            continue
+        src = one_line(l.get("source")).lower()
+        expire_bt = (
+            braintrust_keep_ids is not None
+            and src == "braintrust"
+            and one_line(l.get("external_id")) not in braintrust_keep_ids
+        )
+        expire_age = (
+            cutoff is not None
+            and src not in keep
+            and (parse_time(l.get("seen_at")) or now) < cutoff
+        )
+        if expire_bt or expire_age:
+            seen_ids.add(row_id)
+            to_expire.append(l)
+    for l in to_expire[:MAX_EXPIRE]:
         path = f"/api/leads/{l['id']}"
         status, body = call("PATCH", path, {"status": "expired"}, 1)
         if status is None:
@@ -713,6 +1102,8 @@ def expire_stale(call, result, days, now) -> bool:
         if status == 200:
             result["expired"].append({"id": l["id"], "source": l.get("source"), "title": one_line(l.get("title"))[:120],
                                       "seen_at": l.get("seen_at")})
+            if one_line(l.get("source")).lower() == "braintrust" and isinstance(result.get("braintrust"), dict):
+                result["braintrust"]["expired"] = int(result["braintrust"].get("expired") or 0) + 1
             continue
         result["errors"].append(_http_error("PATCH", path, status, body))
         if _stops(status, body):
@@ -720,10 +1111,12 @@ def expire_stale(call, result, days, now) -> bool:
     return True
 
 
-def push(api, token, money, leads, result, timeout=TIMEOUT, batch=BATCH, expire_days=0, now=None):
-    """POST money, then leads, then (with expire_days) expire the loop's stale
-    leads, then GET today, filling result in place. money and leads are lists
-    of (origin, index, item)."""
+def push(api, token, money, leads, result, timeout=TIMEOUT, batch=BATCH, expire_days=0, now=None, braintrust_expiry=None):
+    """POST money, then leads, then (with expire_days or complete Braintrust
+    read) expire old or absent leads, then GET today, filling result in place.
+    money and leads are lists of (origin, index, item)."""
+    sent_bt_ids = set()
+    bt_post_failed = False
 
     def call(method, path, body, items):
         try:
@@ -736,14 +1129,19 @@ def push(api, token, money, leads, result, timeout=TIMEOUT, batch=BATCH, expire_
         return status, parsed
 
     def send(path, key, items, done_key, take):
+        nonlocal bt_post_failed
         for chunk in _batches(items, batch):
             status, body = call("POST", path, {key: [it for _, _, it in chunk]}, len(chunk))
             if status is None:
+                if path == "/api/leads" and any(o == "braintrust" for o, _, _ in chunk):
+                    bt_post_failed = True
                 return False  # unreachable: later calls would only wait for the same timeout
             # 400 with counts is the API's "every event refused" answer, not a failure
             if status in (200, 400) and isinstance(body, dict) and done_key in body:
                 take(chunk, body)
                 continue
+            if path == "/api/leads" and any(o == "braintrust" for o, _, _ in chunk):
+                bt_post_failed = True
             result["errors"].append(_http_error("POST", path, status, body))
             if _stops(status, body):
                 return False
@@ -764,25 +1162,45 @@ def push(api, token, money, leads, result, timeout=TIMEOUT, batch=BATCH, expire_
         ls = result["leads"]
         ls["sent"] += len(chunk)
         ls["upserted"] += int(body.get("upserted") or 0)
+        rejected_indexes = set()
         for i in body.get("rejected") or []:
             if isinstance(i, int) and 0 <= i < len(chunk):
+                rejected_indexes.add(i)
                 origin, index, _ = chunk[i]
                 ls["rejected"].append({"from": origin, "index": index, "error": "refused by the API"})
+        for idx, (origin, _, item) in enumerate(chunk):
+            if idx in rejected_indexes:
+                continue
+            if origin == "braintrust" and isinstance(result.get("braintrust"), dict):
+                result["braintrust"]["sent"] = int(result["braintrust"].get("sent") or 0) + 1
+            if one_line(item.get("source")).lower() == "braintrust":
+                ext_id = one_line(item.get("external_id"))
+                if ext_id:
+                    sent_bt_ids.add(ext_id)
 
     if not send("/api/money", "events", money, "inserted", take_money):
         return
     if not send("/api/leads", "leads", leads, "upserted", take_leads):
         return
-    if expire_days > 0:
+    bt_active = bool(braintrust_expiry and braintrust_expiry.get("active"))
+    bt_expire = bool(braintrust_expiry and braintrust_expiry.get("expire_missing") and not bt_post_failed)
+    if expire_days > 0 or bt_expire:
         result["expired"] = []
-        if not expire_stale(call, result, expire_days, now or utc_now()):
+        if not expire_stale(
+            call,
+            result,
+            expire_days,
+            now or utc_now(),
+            skip_sources={"braintrust"} if bt_active else (),
+            braintrust_keep_ids=sent_bt_ids if bt_expire else None,
+        ):
             return
     status, body = call("GET", "/api/today", None, 0)
     # Only a real summary may feed the report: a 200 that is not one (a static
     # fallback page) must not read as "no money yet this month".
     if status == 200 and isinstance(body, dict) and isinstance(body.get("money"), dict):
         result["today"] = body
-        result["report"] = build_report(body)
+        result["report"] = build_report(body, result.get("braintrust"))
     elif status == 200:
         result["errors"].append("GET /api/today: HTTP 200 without a money summary (is the money cockpit deployed?)")
     elif status is not None:
@@ -800,11 +1218,11 @@ def amounts(bag) -> str:
     return ", ".join(f"{cur} {cents_text(c)}" for cur, c in sorted((bag or {}).items()))
 
 
-def build_report(today) -> dict:
+def build_report(today, braintrust=None) -> dict:
     """What the loop's report leads with: money this month, the top 5 leads."""
     money = today.get("money") or {}
     leads = [l for l in (today.get("leads") or []) if isinstance(l, dict)]
-    return {
+    report = {
         "month": money.get("month"),
         "money_this_month": amounts(money.get("this_month")) or "no money yet this month",
         "money_last_month": amounts(money.get("last_month")) or "none",
@@ -813,6 +1231,14 @@ def build_report(today) -> dict:
         "lead_counts": today.get("lead_counts"),
         "collector": today.get("collector"),
     }
+    if isinstance(braintrust, dict):
+        report["braintrust"] = {
+            "read": int(braintrust.get("read") or 0),
+            "open_to_norway": int(braintrust.get("open_to_norway") or 0),
+            "sent": int(braintrust.get("sent") or 0),
+            "expired": int(braintrust.get("expired") or 0),
+        }
+    return report
 
 
 def scrub(obj, secret):
@@ -879,19 +1305,35 @@ def run(args, token, now, result):
         _accept("payments", events, check_m, money, result["money"]["rejected"], result["warnings"], "money event")
         if any(o == "payload" and one_line(e.get("source")).lower() == "lemonsqueezy" for o, _, e in money):
             result["warnings"].append("Lemon Squeezy money is in the payload too: the watcher already covers sales, so check none is counted twice")
+    braintrust_expiry = None
     if args.local_jobs:
-        found, stats = local_job_leads(args.jobs_dir, now)
+        found, stats = local_job_leads(args.jobs_dir, now, skip_sources={"braintrust"})
         result["local_jobs"] = stats
         if stats.get("error"):
             result["warnings"].append(stats["error"])
         _accept("local-jobs", found, check_lead, leads, result["leads"]["rejected"], result["warnings"], "lead")
+        bt_found, bt_stats, bt_warning = braintrust_leads(now=now)
+        result["braintrust"] = bt_stats
+        if bt_warning:
+            result["warnings"].append(bt_warning)
+        _accept("braintrust", bt_found, check_lead, leads, result["leads"]["rejected"], result["warnings"], "lead")
+        bt_stats["checked"] = sum(1 for o, _, _ in leads if o == "braintrust")
+        braintrust_expiry = {
+            "active": True,
+            "expire_missing": bool(bt_stats["complete"] and bt_stats["read"] >= BRAINTRUST_MIN_JOBS),
+        }
     result["money"]["checked"] = len(money)
     result["leads"]["checked"] = len(leads)
     size = max(1, min(MAX_BATCH, int(args.batch_size)))
     expire_days = max(0, int(args.expire_days))
     if args.dry_run:
+        notes = []
+        if expire_days:
+            notes.append(f"new loop leads not shown for {expire_days} days")
+        if braintrust_expiry and braintrust_expiry["expire_missing"]:
+            notes.append("new Braintrust leads absent from today's list")
         expiry = [{"method": "GET", "path": f"/api/leads?status=new&limit={MAX_BATCH}",
-                   "note": f"then PATCH each loop lead no source has shown for {expire_days} days to expired"}] if expire_days else []
+                   "note": f"then PATCH {' and '.join(notes)} to expired"}] if notes else []
         result["would_send"] = (
             [{"method": "POST", "path": "/api/money", "body": {"events": [e for _, _, e in c]}} for c in _batches(money, size)]
             + [{"method": "POST", "path": "/api/leads", "body": {"leads": [l for _, _, l in c]}} for c in _batches(leads, size)]
@@ -900,17 +1342,26 @@ def run(args, token, now, result):
     if not token:
         result["errors"].append("no admin token: set AIMONEY_ADMIN_TOKEN or put ADMIN_TOKEN in the repo's .dev.vars")
         return
-    push(api, token, money, leads, result, args.timeout, size, expire_days, now)
+    push(api, token, money, leads, result, args.timeout, size, expire_days, now, braintrust_expiry=braintrust_expiry)
 
 
 def summary_line(r) -> str:
     m, ls = r["money"], r["leads"]
+    bt = r.get("braintrust")
     if r["dry_run"]:
-        return (f"aimoney dry run: {m.get('checked', 0)} money events and {ls.get('checked', 0)} leads would be sent, "
+        line = (f"aimoney dry run: {m.get('checked', 0)} money events and {ls.get('checked', 0)} leads would be sent, "
                 f"{len(m['rejected'])} money and {len(ls['rejected'])} leads refused, {len(r['errors'])} errors")
-    return (f"aimoney push {'ok' if r['ok'] else 'FAILED'}: money {m['inserted']} new, {m['duplicates']} repeats, "
+        if isinstance(bt, dict):
+            line += (f"; braintrust {bt.get('read', 0)} read, {bt.get('open_to_norway', 0)} open to Norway, "
+                     f"{bt.get('checked', 0)} would be sent, {bt.get('expired', 0)} expired")
+        return line
+    line = (f"aimoney push {'ok' if r['ok'] else 'FAILED'}: money {m['inserted']} new, {m['duplicates']} repeats, "
             f"{len(m['rejected'])} refused; leads {ls['upserted']} upserted, {len(ls['rejected'])} refused; "
             f"{len(r['errors'])} errors")
+    if isinstance(bt, dict):
+        line += (f"; braintrust {bt.get('read', 0)} read, {bt.get('open_to_norway', 0)} open to Norway, "
+                 f"{bt.get('sent', 0)} sent, {bt.get('expired', 0)} expired")
+    return line
 
 
 def _parser():
@@ -918,7 +1369,7 @@ def _parser():
     p.add_argument("--in", dest="inp", required=True, help='payload JSON: {"money": [...], "leads": [...]}')
     p.add_argument("--out", required=True, help="result JSON to write")
     p.add_argument("--api", default=DEFAULT_API, help=f"cockpit address (default {DEFAULT_API})")
-    p.add_argument("--dry-run", action="store_true", help="check and write what would be sent, no network")
+    p.add_argument("--dry-run", action="store_true", help="check and write what would be sent without writing to the cockpit")
     p.add_argument("--payments", help="the LEVITIN payment watcher's payment-alert-reader-verification.json")
     p.add_argument("--local-jobs", action="store_true", help="add open roles from freelance_automation's job files")
     p.add_argument("--jobs-dir", default=str(JOBS_DIR), help="folder of <source>_jobs.json files (default: freelance_automation's)")
