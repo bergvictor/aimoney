@@ -85,24 +85,42 @@ describe("GET /api/products and functions/lib/products.js", () => {
   beforeEach(() => { realFetch = globalThis.fetch; _resetProductsCacheForTests(); });
   afterEach(() => { globalThis.fetch = realFetch; _resetProductsCacheForTests(); });
 
-  it("exports no onRequest handler and pins the fixed 13 products in earn and demo groups", () => {
+  it("exports no onRequest handler and pins the fixed 15 products in self, work and demo groups with prices", () => {
     const badExports = Object.keys(productsMod).filter((k) => /^onRequest/i.test(k));
     assert.deepEqual(badExports, [], "files under functions/lib must not export onRequest*");
-    assert.equal(PRODUCTS.length, 13);
-    assert.equal(PRODUCTS.filter((p) => p.group === "earn").length, 9);
-    assert.equal(PRODUCTS.filter((p) => p.group === "demo").length, 4);
+    assert.equal(PRODUCTS.length, 15);
+    assert.equal(PRODUCTS.filter((p) => p.group === "self").length, 7);
+    assert.equal(PRODUCTS.filter((p) => p.group === "work").length, 3);
+    assert.equal(PRODUCTS.filter((p) => p.group === "demo").length, 5);
     assert.deepEqual(PRODUCTS.map((p) => p.id), [
-      "apify", "storewatch", "angle-lab", "csv-compare", "tender-radar",
-      "global-data", "nordic-data", "fakturaflyt", "vimplement",
-      "free-checks", "bookingflyt", "styringsdata", "vinvest",
+      "apify", "csv-compare", "tender-radar", "global-data", "nordic-data",
+      "ehf-kit", "partner-links",
+      "angle-lab", "fakturaflyt", "vimplement",
+      "free-checks", "storewatch", "bookingflyt", "styringsdata", "vinvest",
     ]);
+    const byId = Object.fromEntries(PRODUCTS.map((p) => [p.id, p]));
+    assert.equal(byId["csv-compare"].price, "NOK 799 or 1,999, once");
+    assert.equal(byId["ehf-kit"].price, "NOK 790, once");
+    assert.equal(byId["ehf-kit"].name, "E-invoice kit");
+    assert.equal(byId["ehf-kit"].url, "https://www.vimplement.no/ehf");
+    assert.equal(byId["tender-radar"].price, "USD 29 a month or per lookup");
+    assert.equal(byId["apify"].price, "Per result");
+    assert.equal(byId["global-data"].price, "Per lookup");
+    assert.equal(byId["nordic-data"].price, "Per lookup");
+    assert.equal(byId["partner-links"].name, "Affiliate links");
+    assert.equal(byId["partner-links"].url, "https://vimplement-tools.pages.dev/compliance-audit/");
+    assert.equal(byId["storewatch"].group, "demo");
+    assert.equal(byId["storewatch"].text, "Tells a shop when a competitor on Shopify changes a price or runs out of stock. Free to try, no payment yet.");
+    for (const id of ["partner-links", "angle-lab", "fakturaflyt", "vimplement", "free-checks", "storewatch", "bookingflyt", "styringsdata", "vinvest"]) {
+      assert.equal(byId[id].price, undefined, `${id} must have no price`);
+    }
   });
 
-  it("classifies 200, 301-to-200, 403, 404, 500, timeout, cancels bodies, caps concurrency at 6, and reads Apify stats", async () => {
+  it("classifies 200, 301-to-200, 403, 404, 500, timeout, cancels bodies, caps concurrency at 6, and reads Apify + partner clicks", async () => {
     const sample = [
-      { id: "p200", name: "Ok", url: "https://ok.test/", group: "earn", text: "ok" },
-      { id: "p301", name: "Redir", url: "https://redir.test/", group: "earn", text: "redir" },
-      { id: "p403", name: "Block", url: "https://block.test/", group: "earn", text: "block" },
+      { id: "p200", name: "Ok", url: "https://ok.test/", group: "self", text: "ok", price: "Per lookup" },
+      { id: "p301", name: "Redir", url: "https://redir.test/", group: "self", text: "redir" },
+      { id: "p403", name: "Block", url: "https://block.test/", group: "work", text: "block" },
       { id: "p404", name: "Miss", url: "https://miss.test/", group: "demo", text: "miss" },
       { id: "p500", name: "Err", url: "https://err.test/", group: "demo", text: "err" },
       { id: "ptime", name: "Slow", url: "https://slow.test/", group: "demo", text: "slow" },
@@ -137,6 +155,10 @@ describe("GET /api/products and functions/lib/products.js", () => {
             },
           }), { status: 200 });
         }
+        if (u === "https://vimplement-tools.pages.dev/api/partner-clicks") {
+          await new Promise((r) => setTimeout(r, 5));
+          return new Response(JSON.stringify({ ok: true, days: 30, clicks: 12 }), { status: 200 });
+        }
         redirects.push(init.redirect);
         if (u === "https://slow.test/") {
           return await new Promise((_, reject) => {
@@ -164,18 +186,67 @@ describe("GET /api/products and functions/lib/products.js", () => {
     assert.deepEqual(byId, {
       p200: "up", p301: "up", p403: "unknown", p404: "down", p500: "down", ptime: "down", p7: "up", p8: "up",
     });
+    assert.equal(out.products[0].price, "Per lookup");
+    assert.equal("price" in out.products[1], false, "products without price must omit the field");
     assert.deepEqual(out.apify, { tools: 22, tools_used_30d: 2 });
+    assert.deepEqual(out.partner_clicks, { days: 30, clicks: 12 });
+  });
+
+  it("handles partner-clicks for 0, 1, 12, missing, wrong, and slow answers without blocking other checks", async () => {
+    const sample = [{ id: "p1", name: "Site", url: "https://ok.test/", group: "self", text: "ok" }];
+    const runWith = async (partnerHandler, timeoutMs = 40) => {
+      const fetchStub = async (url, init = {}) => {
+        const u = String(url);
+        if (u.startsWith("https://api.apify.com/")) return new Response(JSON.stringify({ data: { total: 1, items: [] } }), { status: 200 });
+        if (u === "https://vimplement-tools.pages.dev/api/partner-clicks") return partnerHandler(init);
+        return new Response("", { status: 200 });
+      };
+      return checkProducts(sample, fetchStub, Date.parse("2026-12-29T10:00:00Z"), { timeoutMs });
+    };
+
+    for (const clicks of [0, 1, 12]) {
+      const ok = await runWith(() => new Response(JSON.stringify({ ok: true, days: 30, clicks }), { status: 200 }));
+      assert.deepEqual(ok.partner_clicks, { days: 30, clicks });
+      assert.equal(ok.products[0].state, "up");
+    }
+
+    // Missing / HTTP error / wrong shapes -> null, other checks stay up.
+    const badResponses = [
+      () => new Response("nope", { status: 404 }),
+      () => new Response("err", { status: 500 }),
+      () => new Response("not json", { status: 200 }),
+      () => new Response(JSON.stringify({ ok: false, days: 30, clicks: 12 }), { status: 200 }),
+      () => new Response(JSON.stringify({ days: 30, clicks: 12 }), { status: 200 }),
+      () => new Response(JSON.stringify({ ok: true, days: 0, clicks: 12 }), { status: 200 }),
+      () => new Response(JSON.stringify({ ok: true, days: 30, clicks: -1 }), { status: 200 }),
+      () => new Response(JSON.stringify({ ok: true, days: 30, clicks: "12" }), { status: 200 }),
+      () => new Response(JSON.stringify({ ok: true, days: 30, clicks: 1.5 }), { status: 200 }),
+      () => { throw new Error("network down"); },
+    ];
+    for (const handler of badResponses) {
+      const out = await runWith(handler);
+      assert.equal(out.partner_clicks, null);
+      assert.equal(out.products[0].state, "up");
+    }
+
+    // Slow answer -> times out cleanly to null without breaking product checks.
+    const slow = await runWith((init) => new Promise((_, reject) => {
+      if (init.signal) init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+    }), 25);
+    assert.equal(slow.partner_clicks, null);
+    assert.equal(slow.products[0].state, "up");
   });
 
   it("returns apify: null on Apify errors and classifies 401/429 as unknown and 410 as down", async () => {
     const sample = [
-      { id: "p401", name: "Auth", url: "https://a.test/", group: "earn", text: "a" },
-      { id: "p429", name: "Rate", url: "https://b.test/", group: "earn", text: "b" },
-      { id: "p410", name: "Gone", url: "https://c.test/", group: "earn", text: "c" },
+      { id: "p401", name: "Auth", url: "https://a.test/", group: "self", text: "a" },
+      { id: "p429", name: "Rate", url: "https://b.test/", group: "work", text: "b" },
+      { id: "p410", name: "Gone", url: "https://c.test/", group: "demo", text: "c" },
     ];
     const fetchStub = async (url) => {
       const u = String(url);
       if (u.startsWith("https://api.apify.com/")) return new Response("bad", { status: 500 });
+      if (u === "https://vimplement-tools.pages.dev/api/partner-clicks") return new Response("bad", { status: 500 });
       if (u === "https://a.test/") return new Response("", { status: 401 });
       if (u === "https://b.test/") return new Response("", { status: 429 });
       return new Response("", { status: 410 });
@@ -183,6 +254,7 @@ describe("GET /api/products and functions/lib/products.js", () => {
     const out = await checkProducts(sample, fetchStub, Date.parse("2026-12-29T10:00:00Z"));
     assert.deepEqual(out.products.map((p) => p.state), ["unknown", "unknown", "down"]);
     assert.equal(out.apify, null);
+    assert.equal(out.partner_clicks, null);
   });
 
   it("caches healthy checks for 15 minutes, all-unhealthy for 1 minute, deduplicates concurrent callers, and ignores request params", async () => {
@@ -202,28 +274,32 @@ describe("GET /api/products and functions/lib/products.js", () => {
       if (String(url).startsWith("https://api.apify.com/")) {
         return new Response(JSON.stringify({ data: { total: 5, items: [{ stats: { totalUsers30Days: 1 } }] } }), { status: 200 });
       }
+      if (String(url) === "https://vimplement-tools.pages.dev/api/partner-clicks") {
+        return new Response(JSON.stringify({ ok: true, days: 30, clicks: 12 }), { status: 200 });
+      }
       return new Response("", { status: mode === "up" ? 200 : 503 });
     };
-    // Two simultaneous visitors trigger only one check round (13 products + 1 Apify = 14 fetches).
+    // Two simultaneous visitors trigger only one check round (15 products + 1 Apify + 1 partner-clicks = 17 fetches).
     const [a, b] = await Promise.all([
       getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache }),
       getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache }),
     ]);
-    assert.equal(fetchCalls, 14, "concurrent visitors must share one check round");
+    assert.equal(fetchCalls, 17, "concurrent visitors must share one check round");
     assert.deepEqual(a, b);
+    assert.deepEqual(a.partner_clicks, { days: 30, clicks: 12 });
     assert.equal(cacheStore.size, 1, "cache uses one fixed synthetic URL");
     assert.ok([...cacheStore.keys()][0].startsWith("https://aimoney.pages.dev/"), "cache key stays on request origin");
 
     // 14 minutes later: still served from memory cache.
     clock += 14 * 60 * 1000;
     await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache });
-    assert.equal(fetchCalls, 14, "15-minute memory cache must serve within window");
+    assert.equal(fetchCalls, 17, "15-minute memory cache must serve within window");
 
     // 16 minutes later: expires and re-checks; simulate all sites down (1-minute cache rule).
     mode = "down";
     clock += 2 * 60 * 1000;
     const downRes = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache });
-    assert.equal(fetchCalls, 28);
+    assert.equal(fetchCalls, 34);
     assert.ok(downRes.products.every((p) => p.state === "down"));
     const cachedHdr = [...cacheStore.values()][0].headers.get("cache-control");
     assert.equal(cachedHdr, "public, max-age=60", "all-down answer must cache for 1 minute at most");
@@ -231,11 +307,11 @@ describe("GET /api/products and functions/lib/products.js", () => {
     // 30 seconds later: still cached; 61 seconds later: re-checks!
     clock += 30 * 1000;
     await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache });
-    assert.equal(fetchCalls, 28, "all-down answer still cached within 1 minute");
+    assert.equal(fetchCalls, 34, "all-down answer still cached within 1 minute");
     mode = "up";
     clock += 31 * 1000;
     const recovered = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache });
-    assert.equal(fetchCalls, 42, "all-down answer must expire after 1 minute");
+    assert.equal(fetchCalls, 51, "all-down answer must expire after 1 minute");
     assert.ok(recovered.products.every((p) => p.state === "up"));
 
     // Public API route: ignores query params, rejects POST, responds with no-store.
@@ -245,7 +321,8 @@ describe("GET /api/products and functions/lib/products.js", () => {
     const r = await call(makeD1(), "products?url=https://evil.test/ssrf&host=127.0.0.1");
     assert.equal(r.status, 200);
     assert.equal(r.headers.get("cache-control"), "no-store");
-    assert.equal(r.body.products.length, 13);
+    assert.equal(r.body.products.length, 15);
+    assert.deepEqual(r.body.partner_clicks, { days: 30, clicks: 12 });
     assert.ok(seenUrls.every((u) => !u.includes("evil.test") && !u.includes("127.0.0.1")), "request parameters must never influence fetched URLs");
     const postRes = await call(makeD1(), "products", { method: "POST", token: "secret", body: {} });
     assert.equal(postRes.status, 404, "POST /api/products must not be allowed");

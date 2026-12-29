@@ -1,18 +1,20 @@
 # AIMoney Lab
 
 Ranks ways to earn money and tracks private income and open jobs for the owner.
-The dashboard opens on **Start** (`?tab=today`): public plans, live sites and
-paused or stopped ideas are visible without sign-in; private money and open
-jobs appear on top once signed in.
+The dashboard opens on **Start** (`?tab=today`): what runs by itself comes
+first, then what needs your time. Public sites, plans and on-hold or dropped
+ideas are visible without sign-in; private money and open jobs appear on top
+once signed in.
 
 - **Start tab** (the default, `data-tab="today"`): without a token, shows a
-  slim sign-in line, **Do this first** (the top active idea with its full brief
-  and links), **Then, in this order** (the next six active ideas), **What is
-  online** (live status from `GET /api/products`, plus Apify store numbers),
-  **On hold** and **Tried and stopped**. With the admin token, private sections
-  come first (**Money received**, **Open paid work**, **In progress**, **Check
-  before spending time**), followed by those public sections, then **Job
-  search** at the bottom.
+  slim sign-in line, **Runs by itself** (live status from `GET /api/products`,
+  plus Apify store numbers and partner clicks), **Needs your time** (**Do this
+  first** with its full brief and links, and **Then, in this order** for the
+  next six active ideas), **What is online besides** (**Paid work, one order at
+  a time** and **Demos**), **On hold** and **Dropped** (both closed at first).
+  With the admin token, private sections come first (**Money received**, **Open
+  paid work**, **In progress**, **Check before spending time**), followed by
+  those public sections, then **Job search** at the bottom.
 - **Paid work (leads)**: AI-labeling and expert roles, paid studies, cash
   bounties, Norwegian consulting and well-paid gigs that Victor applies to
   himself. Ranked by `score = expected USD per hour × fit / 10` (`leadScore` in
@@ -83,7 +85,7 @@ Live surfaces (after deploy):
 
 | Route | What |
 |---|---|
-| `GET /api/products` | Public. Live status of the fixed product list (`earn` and `demo`) plus Apify store numbers, cached 15 min |
+| `GET /api/products` | Public. Live status of the fixed product list (`self`, `work` and `demo`) plus Apify store numbers and partner clicks, cached 15 min |
 | `GET /api/today` | `money` (`this_month`, `last_month`, `all_time`, `by_source_this_month`, cents per currency), `recent_money`, top 15 new `leads` with `score`, `in_progress`, `lead_counts`, product `lines`, last `collector` run, `sources` (`[{source, last_seen}]`) |
 | `GET /api/leads?status=&kind=&limit=` | leads with `score`, best first |
 | `POST /api/leads` | `{leads: [...]}`, at most 200 → `{upserted, rejected: [indexes]}` |

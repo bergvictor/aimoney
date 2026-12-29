@@ -16,14 +16,20 @@ const html = readFileSync(join(ROOT, "index.html"), "utf8");
 const js = readFileSync(join(ROOT, "app.js"), "utf8");
 const css = readFileSync(join(ROOT, "styles.css"), "utf8");
 
-describe("start-here skips killed/paused (audit 2026-09-20-round3 Task 3)", () => {
-  it("topOpportunity filters killed and paused rows", () => {
+function shippedStatusLabel() {
+  const start = js.indexOf("const STATUS_LABELS = ");
+  const end = js.indexOf("const statusPill = ", start);
+  return new Function(`${js.slice(start, end)}; return statusLabel;`)();
+}
+
+describe("start-here skips killed/paused/scaling (audit 2026-09-20-round3 Task 3; scaling excluded for self-running)", () => {
+  it("topOpportunity filters killed, paused and scaling rows", () => {
     assert.ok(js.includes('o.status !== "killed"'), "topOpportunity must exclude killed rows");
     assert.ok(js.includes('o.status !== "paused"'), "topOpportunity must exclude paused rows");
+    assert.ok(js.includes('o.status !== "scaling"'), "topOpportunity must exclude scaling rows");
   });
 
-  it("scaling rows stay eligible and the strip hides when nothing actionable remains", () => {
-    assert.ok(!js.includes('o.status !== "scaling"'), "topOpportunity must keep scaling rows eligible");
+  it("the strip hides when nothing actionable remains", () => {
     assert.ok(js.includes("if (!top)"), "strip must hide when no actionable row remains");
   });
 });
@@ -83,7 +89,7 @@ describe("stale nudge + vet handoff (round3 Task 2)", () => {
   });
 
   it("vet toast offers one-click Log experiment", () => {
-    assert.ok(js.includes("Vetted — log the experiment"), "vet toast lost the next-step copy");
+    assert.ok(js.includes("Vetted. Log the experiment"), "vet toast lost the next-step copy");
     assert.ok(js.includes("Log experiment"), "vet toast lost its Log experiment action");
     assert.ok(js.includes("openExperimentModal(null, id)"), "vet handoff must reuse openExperimentModal(null, id)");
   });
@@ -212,8 +218,8 @@ describe("failure banner and mismatch badges (Task 3)", () => {
   });
 
   it("testing and running mismatches get read-only badges", () => {
-    assert.ok(js.includes("testing · 0 experiments"), "ledger lost the testing badge");
-    assert.ok(js.includes("running exp · opp still researching"), "board lost the running badge");
+    assert.ok(js.includes('statusLabel("testing", "idea"))} · 0 experiments'), "ledger lost the testing badge");
+    assert.ok(js.includes('statusLabel("running", "experiment"))} exp · idea still ${esc(statusLabel("researching", "idea"))}'), "board lost the running badge");
     assert.ok(js.includes("experiment_count"), "badges must reuse the returned experiment_count");
     assert.ok(js.includes("no auto-transitions"), "warnings block must stay read-only");
   });
@@ -276,12 +282,12 @@ describe("drawer Vet/Kill with post-mortem parity (audit 2026-09-20 Task 3)", ()
     assert.ok(js.includes("killOpportunity(o.id, ev.currentTarget)"), "drawer Kill must reuse killOpportunity with its button anchor");
   });
 
-  it("drawer admin status-to-killed routes through the same post-mortem inline input", () => {
+  it("drawer admin status-to-killed routes through the same reason inline input", () => {
     assert.ok(js.includes('azStatus === "killed"'), "admin save must gate the killed transition");
-    assert.ok(js.includes("One-line post-mortem (required to kill):"), "killed gate lost the post-mortem prompt");
-    assert.ok(js.includes("Kill cancelled — post-mortem required."), "killed gate lost the cancel toast");
+    assert.ok(js.includes("Why drop it?"), "killed gate lost the reason prompt");
+    assert.ok(js.includes("Drop cancelled. Write a short reason first."), "killed gate lost the cancel toast");
     assert.ok(js.includes("cleanUnreviewed(o.notes)"), "killed gate must strip UNREVIEWED like killOpportunity");
-    assert.ok(js.includes("killed] ${pm.trim()}"), "killed gate must append the prompted post-mortem");
+    assert.ok(js.includes("killed] ${pm.trim()}"), "killed gate must append the prompted reason");
   });
 });
 
@@ -378,7 +384,7 @@ describe("strip Vet/Kill (audit 2026-09-20-round2 Task 1)", () => {
   });
 
   it("vet keeps the Log-experiment handoff toast and refresh", () => {
-    assert.ok(js.includes("Vetted — log the experiment"), "vet toast lost the next-step copy");
+    assert.ok(js.includes("Vetted. Log the experiment"), "vet toast lost the next-step copy");
     assert.ok(js.includes("openExperimentModal(null, id)"), "vet handoff must reuse openExperimentModal(null, id)");
     const vet = js.slice(js.indexOf("async function vetOpportunity"), js.indexOf("async function vetAndLogStarter"));
     assert.ok(vet.includes("await refreshTargets({ experiments: false, runs: false })"), "vet must refetch opportunities+health only");
@@ -389,16 +395,16 @@ describe("one-click Lose (audit 2026-09-20-round2 Task 2)", () => {
   it("planned/running cards show Lose; orphaned cards never do", () => {
     assert.ok(js.includes("data-lose-exp"), "board lost the Lose button");
     assert.ok(js.includes('(e.status === "planned" || e.status === "running") && !e.orphaned'), "Lose must show only on planned/running, non-orphaned cards");
-    assert.ok(js.includes(">Lose</button>"), "Lose button lost its label");
+    assert.ok(js.includes('data-lose-exp="${e.id}" type="button">${esc(statusLabel("lost", "experiment"))}</button>'), "Lose button lost its plain label");
   });
 
   it("one click + one inline line PATCHes lost with that line as result and post-mortem", () => {
     assert.ok(js.includes("loseExperiment"), "app.js lost the loseExperiment handler");
     assert.ok(js.includes("loseExperiment(Number("), "Lose click must call loseExperiment with the card id");
-    assert.ok(js.includes("One-line post-mortem (required to close as lost):"), "Lose lost its post-mortem prompt");
-    assert.ok(js.includes("Close cancelled — post-mortem required."), "Lose lost its empty-line cancel toast");
+    assert.ok(js.includes("Why did it not work?"), "Lose lost its reason prompt");
+    assert.ok(js.includes("Close cancelled. Write a short reason first."), "Lose lost its empty-line cancel toast");
     assert.ok(js.includes("result: pm.trim(), post_mortem: pm.trim()"), "Lose must send the prompt line as both result and post_mortem");
-    assert.ok(js.includes("Experiment closed as lost"), "Lose lost its success toast");
+    assert.ok(js.includes('Experiment marked as ${statusLabel("lost", "experiment")}.'), "Lose lost its success toast");
     assert.ok(js.includes('if (ev.target.closest("[data-lose-exp]")) return;'), "card clicks must ignore the Lose button");
   });
 
@@ -413,7 +419,7 @@ describe("one-click Win (audit 2026-09-20-round2 Task 1)", () => {
   it("planned/running cards show Win beside Lose; orphaned cards never do", () => {
     assert.ok(js.includes("data-win-exp"), "board lost the Win button");
     assert.ok(js.includes('(e.status === "planned" || e.status === "running") && !e.orphaned'), "Win must show only on planned/running, non-orphaned cards");
-    assert.ok(js.includes(">Win</button>"), "Win button lost its label");
+    assert.ok(js.includes('data-win-exp="${e.id}" type="button">${esc(statusLabel("won", "experiment"))}</button>'), "Win button lost its plain label");
     const winLine = js.split("\n").find((l) => l.includes("data-win-exp"));
     assert.ok(winLine && winLine.includes("data-lose-exp"), "Win must sit beside Lose on the same row");
   });
@@ -422,12 +428,12 @@ describe("one-click Win (audit 2026-09-20-round2 Task 1)", () => {
     assert.ok(js.includes("winExperiment"), "app.js lost the winExperiment handler");
     assert.ok(js.includes("winExperiment(Number("), "Win click must call winExperiment with the card id");
     assert.ok(js.includes("inlineWinClose"), "app.js lost the inlineWinClose helper");
-    assert.ok(js.includes("One-line post-mortem (required to close as won):"), "Win lost its post-mortem prompt");
-    assert.ok(js.includes("Win cancelled — post-mortem required."), "Win lost its empty-line cancel toast");
+    assert.ok(js.includes("What happened? (short note)"), "Win lost its reason prompt");
+    assert.ok(js.includes("Close cancelled. Write a short note first."), "Win lost its empty-line cancel toast");
     assert.ok(js.includes('JSON.stringify({ status: "won"'), "Win must PATCH status=won");
     assert.ok(js.includes("result: pm.trim(), post_mortem: pm.trim()"), "Win must send the prompt line as both result and post_mortem");
     assert.ok(js.includes("revenue_cents: revenueCents"), "Win must send the human-entered amount as revenue_cents");
-    assert.ok(js.includes("Experiment closed as won"), "Win lost its success toast");
+    assert.ok(js.includes('Experiment marked as ${statusLabel("won", "experiment")}.'), "Win lost its success toast");
     assert.ok(js.includes('if (ev.target.closest("[data-win-exp]")) return;'), "card clicks must ignore the Win button");
   });
 
@@ -494,7 +500,7 @@ describe("dropped revenue_source toast (audit 2026-09-20-round7 Task 2)", () => 
     assert.ok(modal.includes("const saved = isNew"), "modal save must keep the write body to read the flag");
     assert.ok(modal.includes("droppedSourceOf(saved)"), "modal save must check the dropped flag");
     assert.ok(js.includes("revenue source dropped"), "success toasts lost the dropped-source disclosure");
-    assert.ok(js.includes("Experiment closed as won"), "Win lost its success toast");
+    assert.ok(js.includes('Experiment marked as ${statusLabel("won", "experiment")}.'), "Win lost its success toast");
   });
 
   it("dropped-source toast points at the revenue_source second track (audit 2026-09-20-round2B Task 2)", () => {
@@ -545,10 +551,10 @@ describe("token modal + inline post-mortem (audit 2026-09-20-round3 Task 2)", ()
   it("kill and lose use an inline one-line input, empty cancels, row untouched", () => {
     assert.ok(js.includes("inlinePostMortem"), "app.js lost the inlinePostMortem helper");
     assert.ok(js.includes("[data-pm-input]"), "inline row lacks its one-line input");
-    assert.ok(js.includes("Kill cancelled — post-mortem required."), "kill lost its empty-cancel toast");
-    assert.ok(js.includes("Close cancelled — post-mortem required."), "lose lost its empty-cancel toast");
-    assert.ok(js.includes("One-line post-mortem (required to kill):"), "kill lost its post-mortem copy");
-    assert.ok(js.includes("One-line post-mortem (required to close as lost):"), "lose lost its post-mortem copy");
+    assert.ok(js.includes("Drop cancelled. Write a short reason first."), "drop lost its empty-cancel toast");
+    assert.ok(js.includes("Close cancelled. Write a short reason first."), "lose lost its empty-cancel toast");
+    assert.ok(js.includes("Why drop it?"), "drop lost its reason copy");
+    assert.ok(js.includes("Why did it not work?"), "lose lost its reason copy");
     assert.ok(!js.includes("const pm = prompt("), "app.js still blocks on prompt()");
     assert.ok(css.includes(".pm-inline"), "styles lack the inline row");
   });
@@ -611,12 +617,13 @@ describe("lifetime spend leg (audit 2026-09-26-round4 Task 1)", () => {
     const moneyStart = js.indexOf("const moneyCents");
     const moneyCents = new Function(
       `${js.slice(moneyStart, js.indexOf("\n", moneyStart))}; return moneyCents;`)();
+    const statusLabel = shippedStatusLabel();
     const colsStart = js.indexOf("const EXP_COLS");
-    const EXP_COLS = new Function(
-      `${js.slice(colsStart, js.indexOf("\n", colsStart))}; return EXP_COLS;`)();
+    const EXP_COLS = new Function("statusLabel",
+      `${js.slice(colsStart, js.indexOf("\n", colsStart))}; return EXP_COLS;`)(statusLabel);
     const factory = new Function("state", "$", "document", "esc", "moneyCents",
       "fallbackDecisions", "stalestOpenExp", "focusNudgeCard", "startExperiment",
-      "statusPill", "ageChip", "runningMismatchBadge", "EXP_COLS",
+      "statusPill", "statusLabel", "ageChip", "runningMismatchBadge", "EXP_COLS",
       `${js.slice(start, end)}; return renderExperiments;`);
     const summaryText = (health) => {
       const els = {};
@@ -625,7 +632,7 @@ describe("lifetime spend leg (audit 2026-09-26-round4 Task 1)", () => {
       factory({ experiments: [], health, apiFailures: [], vettedNoExpOnly: false },
         $, { querySelectorAll: () => [] }, (s) => String(s ?? ""),
         moneyCents, fallbackDecisions, stalestOpenExp,
-        () => {}, () => {}, noop, noop, noop, EXP_COLS)();
+        () => {}, () => {}, noop, statusLabel, noop, noop, EXP_COLS)();
       return els["#exp-summary"].textContent + els["#exp-summary"].innerHTML;
     };
     const base = { decisions_last_7d: 2, vetted_last_7d: 1, revenue_last_7d: 5000, revenue_total: 12000 };
@@ -662,7 +669,7 @@ describe("vet & log starter (audit 2026-09-20-round3 Task 1)", () => {
 
   it("toast carries a Start shortcut and the tap stays token-gated", () => {
     const fn = js.slice(js.indexOf("async function vetAndLogStarter"), js.indexOf("async function killOpportunity"));
-    assert.ok(fn.includes("starter logged, moved to testing"), "starter lost its success toast");
+    assert.ok(fn.includes('Starter logged, moved to ${statusLabel("testing", "idea")}.'), "starter lost its success toast");
     assert.ok(fn.includes("startExperiment(created.id)"), "starter toast must carry a Start shortcut for the created experiment");
     assert.ok(fn.includes('openAdminModal("Enter the admin token first.")'), "starter must open the admin modal without a token");
     assert.ok(fn.includes("await refreshTargets({ runs: false })"), "starter must refetch opportunities+experiments+health (runs only change on triage)");
@@ -968,7 +975,7 @@ describe("needs_review bit + detail-before-write (audit 2026-09-20-round3 Task 2
     for (const [name, start, end, label] of [
       ["vet", "async function vetOpportunity", "async function vetOpportunityInner", "Vet"],
       ["starter", "async function vetAndLogStarter", "async function vetAndLogStarterInner", "Starter"],
-      ["kill", "async function killOpportunity", "async function killOpportunityInner", "Kill"],
+      ["kill", "async function killOpportunity", "async function killOpportunityInner", "Drop"],
     ]) {
       const fn = js.slice(js.indexOf(start), js.indexOf(end));
       assert.ok(fn.includes(`fetchDetailForWrite(id, "${label}")`), `${name} must reuse the shared detail-before-write helper with its label`);
@@ -1558,7 +1565,7 @@ describe("dashboard api timeout (audit 2026-09-20-round3 Task 3)", () => {
   it("timeouts land in the existing toast + banner paths (no new failure UI)", () => {
     const vetInner = js.slice(js.indexOf("async function vetOpportunityInner"), js.indexOf("async function vetAndLogStarter"));
     assert.ok(vetInner.includes("toast(`Vet failed:"), "Vet timeout must reuse the Vet failed toast");
-    assert.ok(js.includes("toast(`Kill failed:"), "Kill timeout must reuse the Kill failed toast");
+    assert.ok(js.includes("toast(`Drop failed:"), "Drop timeout must reuse the Drop failed toast");
     assert.ok(js.includes("toast(`Start failed:"), "Start timeout must reuse the Start failed toast");
     assert.ok(js.includes("toast(`Close failed:"), "Win/Lose timeout must reuse the Close failed toast");
     const targets = js.slice(js.indexOf("async function refreshTargets"), js.indexOf("paintLastGood();"));
@@ -1651,7 +1658,7 @@ describe("review detail prefetch (audit 2026-09-20-round3 Task 1)", () => {
     const vetInner = js.slice(js.indexOf("async function vetOpportunityInner"), js.indexOf("async function vetAndLogStarter"));
     assert.ok(vetInner.includes("toast(`Vet failed:"), "Vet failure must keep its toast");
     assert.ok(!vetInner.includes("invalidateDetailCache"), "failed Vet must not drop the cache (retry reuses it)");
-    assert.ok(js.includes("toast(`Kill failed:"), "Kill failure must keep its toast");
+    assert.ok(js.includes("toast(`Drop failed:"), "Drop failure must keep its toast");
     assert.ok(js.includes("toast(`Starter failed:"), "Starter failure must keep its toast");
   });
 });
@@ -1722,9 +1729,10 @@ describe("retry-safe Vet-&-starter (audit 2026-09-20-round4 Task 1)", () => {
     assert.ok(stepsEnd !== -1 && stepsEnd > stepsStart, "app.js lost the first-steps block boundary");
     const src = js.slice(vettedStart, vettedEnd) + js.slice(moneyStart, moneyEnd) +
       js.slice(stepsStart, stepsEnd) + js.slice(resumeStart, resumeEnd);
+    const statusLabel = shippedStatusLabel();
     return new Function("state", "api", "toast", "openAdminModal", "startExperiment",
-      "refreshTargets", "refreshReview", "renderLedger", "Date",
-      `${src}; return { vetAndLogStarterInner, findPlannedStarter };`);
+      "refreshTargets", "refreshReview", "renderLedger", "Date", "statusLabel",
+      `${src}; return { vetAndLogStarterInner, findPlannedStarter };`).bind(null);
   }
 
   // Fake server behind the tap: counts experiment POSTs, fails the status
@@ -1769,14 +1777,14 @@ describe("retry-safe Vet-&-starter (audit 2026-09-20-round4 Task 1)", () => {
   function runTap(factory, state, api, toasts) {
     const { vetAndLogStarterInner } = factory(state, api, (m) => toasts.push(m),
       () => { throw new Error("must not open the admin modal with a token"); },
-      () => {}, async () => {}, async () => {}, () => {}, Date);
+      () => {}, async () => {}, async () => {}, () => {}, Date, shippedStatusLabel());
     return vetAndLogStarterInner(7);
   }
 
   it("findPlannedStarter matches only the planned same-name starter for the row", () => {
     const factory = shippedStarterTap();
     const { findPlannedStarter } = factory(starterState(), async () => ({}), () => {},
-      () => {}, () => {}, async () => {}, async () => {}, () => {}, Date);
+      () => {}, () => {}, async () => {}, async () => {}, () => {}, Date, shippedStatusLabel());
     const exps = [
       { id: 1, opportunity_id: 7, status: "planned", name: "Starter: X" },
       { id: 2, opportunity_id: 7, status: "running", name: "Starter: X" },
@@ -1806,7 +1814,7 @@ describe("retry-safe Vet-&-starter (audit 2026-09-20-round4 Task 1)", () => {
     assert.equal(server.experiments.length, 1, "retry must leave exactly one planned starter");
     assert.equal(server.opp.status, "testing", "retry must still reach testing");
     assert.ok(server.gets >= 1, "resume must consult the server when state misses");
-    assert.ok(toasts.some((m) => String(m).includes("starter logged, moved to testing")), "retry must keep the success toast");
+    assert.ok(toasts.some((m) => String(m).includes("Starter logged, moved to Trying now.")), "retry must keep the success toast");
   });
 
   it("a state-visible starter resumes with no GET and no POST", async () => {
@@ -1818,7 +1826,7 @@ describe("retry-safe Vet-&-starter (audit 2026-09-20-round4 Task 1)", () => {
     assert.equal(server.posts, 0, "state hit must skip the POST");
     assert.equal(server.gets, 0, "state hit must skip the GET");
     assert.equal(server.opp.status, "testing", "resume must still reach testing");
-    assert.ok(toasts.some((m) => String(m).includes("starter logged, moved to testing")), "resume must keep the success toast");
+    assert.ok(toasts.some((m) => String(m).includes("Starter logged, moved to Trying now.")), "resume must keep the success toast");
   });
 
   it("the tap consults the resume helper before the POST and still flips to testing after", () => {
@@ -1840,7 +1848,9 @@ describe("retry-safe Vet-&-starter (audit 2026-09-20-round4 Task 1)", () => {
     assert.ok(start !== -1, "app.js lost testingIdleBadge");
     const end = js.indexOf("const noBriefBadge", start);
     assert.ok(end !== -1 && end > start, "app.js lost the idle-badge block boundary");
-    return new Function("state", `${js.slice(start, end)}; return testingIdleBadge;`);
+    const statusLabel = shippedStatusLabel();
+    const esc = (s) => String(s ?? "");
+    return (st) => new Function("state", "esc", "statusLabel", `${js.slice(start, end)}; return testingIdleBadge;`)(st, esc, statusLabel);
   }
 
   it("testing badge renders for testing-with-only-planned and nowhere else", () => {
@@ -1933,7 +1943,7 @@ describe("review queue load-failure row (audit 2026-09-20-round5 Task 1)", () =>
 
   it("a healthy empty queue still prints the all-clear", () => {
     const html = renderReviewHtml([], []);
-    assert.ok(html.includes("Review queue empty — every agent proposal has been vetted or killed."), `all-clear missing, got: ${html}`);
+    assert.ok(html.includes("Review queue empty. Every proposal has been vetted or dropped."), `all-clear missing, got: ${html}`);
     assert.ok(!html.includes("Could not load"), "a healthy queue must not print a failure row");
   });
 
@@ -2047,15 +2057,16 @@ describe("decisions unknown on experiments outage (audit 2026-09-20-round5 Task 
     assert.ok(moneyStart !== -1, "app.js lost moneyCents");
     const moneyCents = new Function(
       `${js.slice(moneyStart, js.indexOf("\n", moneyStart))}; return moneyCents;`)();
+    const statusLabel = shippedStatusLabel();
     const colsStart = js.indexOf("const EXP_COLS");
     assert.ok(colsStart !== -1, "app.js lost EXP_COLS");
-    const EXP_COLS = new Function(
-      `${js.slice(colsStart, js.indexOf("\n", colsStart))}; return EXP_COLS;`)();
+    const EXP_COLS = new Function("statusLabel",
+      `${js.slice(colsStart, js.indexOf("\n", colsStart))}; return EXP_COLS;`)(statusLabel);
     const renderExperiments = new Function("state", "$", "document", "esc", "moneyCents",
       "fallbackDecisions", "stalestOpenExp", "focusNudgeCard", "startExperiment",
-      "statusPill", "ageChip", "runningMismatchBadge", "EXP_COLS",
+      "statusPill", "statusLabel", "ageChip", "runningMismatchBadge", "EXP_COLS",
       `${js.slice(start, end)}; return renderExperiments;`);
-    return { renderExperiments, moneyCents, fallbackDecisions, stalestOpenExp, EXP_COLS };
+    return { renderExperiments, moneyCents, fallbackDecisions, stalestOpenExp, EXP_COLS, statusLabel };
   }
 
   function renderExpSummary(state) {
@@ -2066,7 +2077,7 @@ describe("decisions unknown on experiments outage (audit 2026-09-20-round5 Task 
     const renderExperiments = shipped.renderExperiments(
       state, $, { querySelectorAll: () => [] }, (s) => String(s ?? ""),
       shipped.moneyCents, shipped.fallbackDecisions, shipped.stalestOpenExp,
-      () => {}, () => {}, noop, noop, noop, shipped.EXP_COLS);
+      () => {}, () => {}, noop, shipped.statusLabel, noop, noop, shipped.EXP_COLS);
     renderExperiments();
     return els["#exp-summary"].textContent + els["#exp-summary"].innerHTML;
   }
@@ -2746,12 +2757,13 @@ describe("vetted-no-experiment filter button (audit 2026-09-26-round2 Task 3)", 
     const moneyStart = js.indexOf("const moneyCents");
     const moneyCents = new Function(
       `${js.slice(moneyStart, js.indexOf("\n", moneyStart))}; return moneyCents;`)();
+    const statusLabel = shippedStatusLabel();
     const colsStart = js.indexOf("const EXP_COLS");
-    const EXP_COLS = new Function(
-      `${js.slice(colsStart, js.indexOf("\n", colsStart))}; return EXP_COLS;`)();
+    const EXP_COLS = new Function("statusLabel",
+      `${js.slice(colsStart, js.indexOf("\n", colsStart))}; return EXP_COLS;`)(statusLabel);
     const factory = new Function("state", "$", "document", "esc", "moneyCents",
       "fallbackDecisions", "stalestOpenExp", "focusNudgeCard", "startExperiment",
-      "statusPill", "ageChip", "runningMismatchBadge", "EXP_COLS",
+      "statusPill", "statusLabel", "ageChip", "runningMismatchBadge", "EXP_COLS",
       `${js.slice(start, end)}; return renderExperiments;`);
     const summaryHtml = (health) => {
       const els = {};
@@ -2760,7 +2772,7 @@ describe("vetted-no-experiment filter button (audit 2026-09-26-round2 Task 3)", 
       factory({ experiments: [], health, apiFailures: [], vettedNoExpOnly: false },
         $, { querySelectorAll: () => [] }, (s) => String(s ?? ""),
         moneyCents, fallbackDecisions, stalestOpenExp,
-        () => {}, () => {}, noop, noop, noop, EXP_COLS)();
+        () => {}, () => {}, noop, statusLabel, noop, noop, EXP_COLS)();
       return els["#exp-summary"].textContent + els["#exp-summary"].innerHTML;
     };
     const shown = summaryHtml({ decisions_last_7d: 2, vetted_last_7d: 1, vetted_no_experiment: 3 });
@@ -2877,7 +2889,7 @@ describe("Log-experiment modal starter prefill (audit 2026-09-26-round3 Task 1)"
 // the real code. One selector always returns the same stub element; fetches
 // answer from `routes` ("METHOD path" or "path" -> [status, body]); timers
 // are recorded and run only when a test runs one.
-function bootDashboard({ token = "", storage = "memory", search = "", routes = {} } = {}) {
+function bootDashboard({ token = "", storage = "memory", search = "", routes = {}, initialStorage = {} } = {}) {
   const els = new Map();
   const fetches = [];
   const timers = [];
@@ -2958,16 +2970,42 @@ function bootDashboard({ token = "", storage = "memory", search = "", routes = {
     t.dataset.tab = name;
     return t;
   });
+  const statusChips = ["", "backlog", "researching", "testing", "scaling", "paused", "killed"].map((st) => {
+    const c = makeEl("button");
+    c.className = st === "" ? "chip active" : "chip";
+    if (st === "") c.classList.add("active");
+    c.dataset.status = st;
+    return c;
+  });
+  const zeroChip = makeEl("button");
+  zeroChip.className = "chip";
+  zeroChip.dataset.zero = "1";
+  const reviewChip = makeEl("button");
+  reviewChip.className = "chip review";
+  reviewChip.dataset.review = "1";
+  const allChips = [...statusChips, zeroChip, reviewChip];
   const document = {
     body: makeEl("body"),
     activeElement: null,
-    querySelector(sel) { if (!els.has(sel)) els.set(sel, makeEl()); return els.get(sel); },
-    querySelectorAll(sel) { return sel === ".tab" ? tabs : []; },
+    querySelector(sel) {
+      if (sel === '.filters .chip[data-zero="1"]') return zeroChip;
+      if (sel === '.filters .chip[data-review="1"]') return reviewChip;
+      if (!els.has(sel)) els.set(sel, makeEl());
+      return els.get(sel);
+    },
+    querySelectorAll(sel) {
+      if (sel === ".tab") return tabs;
+      if (sel === ".filters .chip") return allChips;
+      if (sel === ".filters .chip[data-status]") return statusChips;
+      return [];
+    },
     createElement: (tag) => makeEl(tag),
     createTextNode: (text) => ({ textContent: text }),
     addEventListener() {},
   };
-  const store = new Map(token ? [["aimoney_admin", token]] : []);
+  const initEntries = Object.entries(initialStorage || {}).map(([k, v]) => [k, String(v)]);
+  if (token) initEntries.push(["aimoney_admin", token]);
+  const store = new Map(initEntries);
   const blocked = () => { throw new Error("SecurityError: storage is blocked"); };
   const localStorage = storage === "blocked"
     ? { getItem: blocked, setItem: blocked, removeItem: blocked }
@@ -2986,7 +3024,7 @@ function bootDashboard({ token = "", storage = "memory", search = "", routes = {
   new Function("window", "document", "localStorage", "location", "history", "fetch", "setTimeout", "clearTimeout", js)(
     windowObj, document, localStorage, { search, href: `https://aimoney.test/${search}` }, { replaceState() {} }, fetch, setTimeout, () => {});
   const settle = async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r)); };
-  return { $: (sel) => document.querySelector(sel), document, tabs, fetches, timers, scrolls, store, find, settle };
+  return { $: (sel) => document.querySelector(sel), document, tabs, statusChips, allChips, zeroChip, reviewChip, fetches, timers, scrolls, store, find, settle };
 }
 
 // A click on a Today button reaches the one delegated #today-root listener.
@@ -3072,7 +3110,7 @@ describe("Today tab: the private default (money cockpit 2026-10-16)", () => {
     assert.equal(reads.length, 1, "boot must read Today once");
     assert.equal(reads[0].auth, "Bearer tok", "Today reads carry the admin token");
     const out = app.$("#today-root").innerHTML;
-    const at = ["Money received", "Open paid work", "In progress", "Do this first", "What is online", "Job search"].map((h) => out.indexOf(h));
+    const at = ["Money received", "Open paid work", "In progress", "Runs by itself", "Needs your time", "Job search"].map((h) => out.indexOf(h));
     assert.ok(at.every((i) => i !== -1), `a section is missing, got: ${at}`);
     assert.deepEqual([...at].sort((a, b) => a - b), at, "sections must render in the spec order");
     assert.ok(!out.includes("Product lines"), "Product lines block must be removed");
@@ -3098,13 +3136,13 @@ describe("Today tab: the private default (money cockpit 2026-10-16)", () => {
     assert.ok(out.includes("github-bounty · bounty · $500") && out.includes("≈ $63/h"), "a job price must show its estimated hourly rate");
     assert.ok(out.includes('data-id="12" data-status="applied">Applied</button>') && out.includes('data-id="12" data-status="skipped">Skip</button>'), "new leads need Applied and Skip");
     assert.ok(out.includes("2 new · 1 applied"), "lead counts missing");
-    // In progress: Doing, Won and Lost; the guessed rate says it is a guess.
-    assert.ok(out.includes('<span class="pill st-applied">applied</span>'), "in-progress leads show their status");
+    // In progress: Working on it, Got it and Not this time; the guessed rate says it is a guess.
+    assert.ok(out.includes('<span class="pill st-applied">Applied</span>'), "in-progress leads show their plain status");
     for (const s of ["doing", "won", "lost"]) assert.ok(out.includes(`data-id="20" data-status="${s}"`), `in-progress lead lost its ${s} action`);
     assert.ok(!out.includes('data-id="20" data-status="applied"'), "an applied lead must not offer Applied again");
     assert.ok(out.includes("≈ $80/h guess"), "unknown pay must read as a guess");
     assert.ok(out.includes("Note: [2026-10-15 applied] sent via form"), "the latest note must show");
-    assert.ok(out.includes("Won only marks the lead"), "Won must say it records no money");
+    assert.ok(out.includes("Got it only marks the lead"), "Got it must say it records no money");
     // Job search at the bottom.
     assert.ok(out.includes("Last run 16 Oct 06:01, 3 new jobs."), "job search line lost its human-readable time or count");
     assert.ok(out.includes('data-today-act="collect">Search for jobs now</button>'), "Search for jobs now button missing");
@@ -3127,7 +3165,7 @@ describe("Today tab: the private default (money cockpit 2026-10-16)", () => {
     const out = app.$("#today-root").innerHTML;
     assert.ok(out.includes("The saved token no longer works. Sign in again to see your money and open jobs."), `refused line missing, got: ${out}`);
     assert.equal(out.split('data-today-act="admin"').length - 1, 1, "the refused line must offer exactly one admin button");
-    assert.ok(out.includes("Do this first") && out.includes("What is online"), "public blocks must still show on a refused token");
+    assert.ok(out.includes("Runs by itself") && out.includes("Needs your time"), "public blocks must still show on a refused token");
     assert.equal(app.$("#today-collector-status").classList.contains("hidden"), true, "collector pill must hide on a refused token");
     assert.ok(!app.$("#api-errors").innerHTML.includes("/api/today"), "a wrong token is not an outage");
     clickToday(app, todayButton({ todayAct: "admin" }));
@@ -3196,12 +3234,12 @@ describe("Today tab: the private default (money cockpit 2026-10-16)", () => {
     const card = app.document.createElement("li");
     clickToday(app, todayButton({ todayAct: "lead", id: "20", status: "won" }, card));
     const [, ok] = app.find(card, ".lead-note-row").children;
-    assert.equal(ok.textContent, "Mark won");
+    assert.equal(ok.textContent, 'Mark as "Got it"');
     ok.dispatch("click");
     await app.settle();
     assert.deepEqual(fetched(app, "PATCH", "/api/leads/20").map((f) => f.body), [{ status: "won" }]);
     assert.equal(app.fetches.filter((f) => f.path.startsWith("/api/money")).length, 0, "Won must never write the money ledger");
-    assert.ok(app.$("#toast").textContent.includes("Record the money when the payout arrives, with its receipt"), "Won must say where the money goes");
+    assert.equal(app.$("#toast").textContent, 'Marked as "Got it". Record the money when the payout arrives, with its receipt.');
   });
 
   it("a note on a lead whose notes did not load refuses instead of overwriting", async () => {
@@ -3396,10 +3434,10 @@ describe("dashboard fixes (money cockpit 2026-10-16)", () => {
     const bodies = [];
     let onSubmit = null;
     const winExperiment = new Function("state", "api", "toast", "openAdminModal", "inlineWinClose", "refreshTargets",
-      "droppedSourceOf", "droppedSourceSuffix", "missingMoneyColumnHint", "document",
+      "droppedSourceOf", "droppedSourceSuffix", "missingMoneyColumnHint", "statusLabel", "document",
       `${js.slice(start, end)}\nreturn winExperiment;`)(
       { token: "t" }, async (path, opts) => { bodies.push(JSON.parse(opts.body)); return {}; }, () => {}, () => {},
-      (container, opts) => { onSubmit = opts.onSubmit; return true; }, async () => {}, () => false, "", () => "",
+      (container, opts) => { onSubmit = opts.onSubmit; return true; }, async () => {}, () => false, "", () => "", shippedStatusLabel(),
       { querySelector: () => null, body: {} });
     await winExperiment(4, null);
     await onSubmit("Shipped", null, "", null);
@@ -3597,7 +3635,7 @@ describe("dashboard fixes (money cockpit 2026-10-16)", () => {
     await app.settle();
     const out = app.$("#today-root").innerHTML;
     assert.ok(out.includes("Your money and open jobs are private.") && !out.includes("Money received"), "locking must replace the money on screen");
-    assert.ok(out.includes("Do this first"), "locking must keep the public blocks on screen");
+    assert.ok(out.includes("Runs by itself") && out.includes("Needs your time"), "locking must keep the public blocks on screen");
     assert.equal(app.store.has("aimoney_admin"), false, "locking must forget the stored token");
   });
 
@@ -3766,18 +3804,24 @@ describe("Start tab: public-first layout, full brief, products, archive and host
     experiments: [],
   });
 
-  const sampleProducts = (minsAgo = 12, apify = { tools: 22, tools_used_30d: 2 }) => ({
+  const sampleProducts = (minsAgo = 12, apify = { tools: 22, tools_used_30d: 2 }, partnerClicks = { days: 30, clicks: 12 }) => ({
     checked_at: new Date(Date.now() - minsAgo * 60000 - 15000).toISOString(),
     apify,
+    partner_clicks: partnerClicks,
     products: [
-      { id: "apify", name: "Apify tools", url: "https://apify.com/vimplement", group: "earn", text: "Small paid tools.", state: "up" },
-      { id: "storewatch", name: "StoreWatch", url: "https://storewatch-app.pages.dev/", group: "earn", text: "Checks Shopify shops.", state: "down" },
+      { id: "apify", name: "Apify tools", url: "https://apify.com/vimplement", group: "self", text: "Small paid tools.", price: "Per result", state: "up" },
+      { id: "ehf-kit", name: "E-invoice kit", url: "https://www.vimplement.no/ehf", group: "self", text: "Ready import file.", price: "NOK 790, once", state: "down" },
+      { id: "partner-links", name: "Affiliate links", url: "https://vimplement-tools.pages.dev/compliance-audit/", group: "self", text: "Links to other companies.", state: "up" },
+      { id: "angle-lab", name: "Angle Lab", url: "https://specads.pages.dev/", group: "work", text: "Five short video ads.", state: "up" },
+      { id: "free-checks", name: "Free online checks", url: "https://vimplement-tools.pages.dev/", group: "demo", text: "22 free checks.", state: "up" },
+      { id: "storewatch", name: "StoreWatch", url: "https://storewatch-app.pages.dev/", group: "demo", text: "Tells a shop when a competitor on Shopify changes a price or runs out of stock. Free to try, no payment yet.", state: "up" },
       { id: "vinvest", name: "VInvest", url: "https://vlinvest.pages.dev/", group: "demo", text: "Portfolio planning.", state: "unknown" },
     ],
   });
 
   it("header copy, Start label/aria-label, hidden collector pill, and mobile button targets", () => {
-    assert.ok(html.includes('<p class="lede">Start with the plan. Below it you see what is online and what did not work.</p>'));
+    assert.ok(html.includes('<p class="lede">What runs by itself comes first, then what needs your time.</p>'));
+    assert.ok(html.includes('<meta name="description" content="What runs by itself comes first, then what needs your time.">'));
     assert.ok(html.includes('<button class="tab active" data-tab="today" type="button">Start</button>'));
     assert.ok(html.includes('<section id="tab-today" class="tabpanel" aria-label="Start">'));
     assert.ok(html.includes('id="today-collector-status"') && html.includes('class="agent-pill hidden" id="today-collector-status"'));
@@ -3806,7 +3850,7 @@ describe("Start tab: public-first layout, full brief, products, archive and host
     assert.equal(linkifyText("broken https:// here"), "broken https:// here");
   });
 
-  it("without a token: renders sign-in line, Do this first (full brief + links), Then in this order (max 6), What is online, On hold, Tried and stopped, with zero /api/today requests", async () => {
+  it("without a token: renders sign-in line, Runs by itself, Needs your time, What is online besides, On hold (closed) and Dropped (closed), with zero /api/today requests", async () => {
     const app = bootDashboard({
       routes: {
         "/api/opportunities?limit=200": [200, { opportunities: sampleOpportunities() }],
@@ -3818,11 +3862,26 @@ describe("Start tab: public-first layout, full brief, products, archive and host
     assert.equal(fetched(app, "GET", "/api/today").length, 0, "must not call /api/today without a token");
     assert.equal(fetched(app, "GET", "/api/opportunities/1").length, 1, "must read the top idea full brief once");
     const out = app.$("#today-root").innerHTML;
-    const order = ["Your money and open jobs are private.", "Do this first", "Then, in this order", "What is online", "On hold", "Tried and stopped"].map((t) => out.indexOf(t));
+    const order = [
+      "Your money and open jobs are private.",
+      "Runs by itself",
+      "Needs your time",
+      "Do this first",
+      "Then, in this order",
+      "What is online besides",
+      "On hold (6)",
+      "Dropped (14)",
+    ].map((t) => out.indexOf(t));
     assert.ok(order.every((i) => i !== -1), `missing a public block: ${order}`);
     assert.deepEqual([...order].sort((a, b) => a - b), order, "public blocks must render in exact order");
     assert.equal(out.split('data-today-act="admin"').length - 1, 1, "exactly one Sign in button");
-    // Block b: Do this first
+    // Block 1: Runs by itself
+    assert.ok(out.includes("Online now, with no work from you. They earn only when someone finds them."));
+    assert.ok(out.includes(">Up</span>") && out.includes('<span class="pill st-error">Not answering</span>') && out.includes(">Not checked</span>"));
+    assert.ok(out.includes("Per result · 22 tools, 2 of them used in the last 30 days"));
+    assert.ok(out.includes("NOK 790, once") && out.includes("12 clicks in 30 days"));
+    assert.ok(out.includes("Checked 12 minutes ago"));
+    // Block 2: Needs your time (Do this first + Then, in this order)
     assert.ok(out.includes("Top Plan"), "top active idea must win over higher-scored paused/killed ideas");
     assert.ok(out.includes("$1,400 to $4,500 a month"), "monthly range formatted cleanly");
     assert.ok(out.includes("Cost to start: $0") && out.includes("First money: 1-2 weeks"));
@@ -3831,24 +3890,30 @@ describe("Start tab: public-first layout, full brief, products, archive and host
     assert.ok(out.includes("Know this") && out.includes('<a href="https://verify.example.com/rules" target="_blank" rel="noreferrer">verify.example.com</a>'));
     assert.ok(out.includes("Sources") && out.includes('<a href="https://work.mercor.com/explore" target="_blank" rel="noreferrer">Mercor roles</a>'));
     assert.ok(out.includes('data-today-act="line" data-id="1">Open the full plan</button>'));
-    // Block c: Then, in this order (at most 6, excludes Next 7, skips 0/0 range on Next 1)
-    const nextSection = out.slice(out.indexOf("Then, in this order"), out.indexOf("What is online"));
+    const nextSection = out.slice(out.indexOf("Then, in this order"), out.indexOf("What is online besides"));
     assert.ok(nextSection.includes("Next 1") && nextSection.includes("Next 6") && !nextSection.includes("Next 7"), "must show at most 6 next ideas");
     assert.ok(!nextSection.includes("Paused 1") && !nextSection.includes("Killed 1") && !nextSection.includes("Top Plan"));
     assert.ok(!nextSection.includes("$0 a month"), "must omit monthly range when both numbers are 0");
     assert.ok(nextSection.includes("$500 to $2,000 a month") && nextSection.includes("First step: Do next 2"));
-    // Block d: What is online
-    assert.ok(out.includes("Can earn money") && out.includes("Demos"));
-    assert.ok(out.includes(">Up</span>") && out.includes(">Not answering</span>") && out.includes(">Not checked</span>"));
-    assert.ok(out.includes("22 tools, 2 of them used in the last 30 days"));
-    assert.ok(out.includes("Checked 12 minutes ago"));
-    // Block e: On hold + Tried and stopped (newest updated_at first, at most 5 then Show all N)
-    const pausedSection = out.slice(out.indexOf("On hold"), out.indexOf("Tried and stopped"));
+    // Block 3: What is online besides
+    assert.ok(out.includes("Paid work, one order at a time") && out.includes("Angle Lab") && out.includes("Demos") && out.includes("VInvest"));
+    const demosSection = out.slice(out.indexOf("Demos"));
+    assert.ok(demosSection.indexOf("Free online checks") < demosSection.indexOf("StoreWatch"), "StoreWatch must appear in Demos after Free online checks");
+    // Blocks 4 & 5: On hold and Dropped both start closed (aria-expanded="false") with counts in heading.
+    assert.ok(out.includes('data-group="paused" aria-expanded="false"'));
+    assert.ok(out.includes('data-group="killed" aria-expanded="false"'));
+    assert.ok(!out.includes("Paused 6") && !out.includes("Killed 14"), "closed archive groups must not list their items");
+    // Opening On hold and Dropped reveals items newest first with cleaned reasons.
+    clickToday(app, todayButton({ todayAct: "archive-toggle", group: "paused" }));
+    clickToday(app, todayButton({ todayAct: "archive-toggle", group: "killed" }));
+    const opened = app.$("#today-root").innerHTML;
+    assert.ok(opened.includes('data-group="paused" aria-expanded="true"'));
+    assert.ok(opened.includes('data-group="killed" aria-expanded="true"'));
+    const pausedSection = opened.slice(opened.indexOf("On hold (6)"), opened.indexOf("Dropped (14)"));
     assert.ok(pausedSection.indexOf("Paused 6") < pausedSection.indexOf("Paused 2"), "newest updated_at must come first");
-    assert.ok(pausedSection.includes("Show all 6") && pausedSection.includes("Paused one-liner 1"), "missing brief falls back to one-liner");
-    const killedSection = out.slice(out.indexOf("Tried and stopped"));
-    assert.ok(killedSection.includes("Show all 14"), "must offer Show all 14 for killed ideas");
-    assert.ok(killedSection.indexOf("Killed 14") < killedSection.indexOf("Killed 10"), "newest killed must come first");
+    assert.ok(pausedSection.includes("Paused one-liner 1"), "missing brief falls back to one-liner");
+    const droppedSection = opened.slice(opened.indexOf("Dropped (14)"));
+    assert.ok(droppedSection.indexOf("Killed 14") < droppedSection.indexOf("Killed 10"), "newest dropped must come first");
     // Clicking "Open the full plan" opens the drawer.
     clickToday(app, todayButton({ todayAct: "line", id: "1" }));
     await app.settle();
@@ -3869,21 +3934,22 @@ describe("Start tab: public-first layout, full brief, products, archive and host
     assert.ok(!out.includes("a month"), "must omit monthly range when both numbers are 0");
     assert.ok(!out.includes("Then, in this order"), "must omit Then, in this order when there are no other active ideas");
     assert.ok(out.includes("Could not check the sites right now."), "products failure message missing");
-    assert.ok(!out.includes(">Up</span>") && !out.includes("Can earn money"), "products failure must show nothing false");
+    assert.ok(!out.includes(">Up</span>") && !out.includes("Paid work, one order at a time"), "products failure must show nothing false");
 
-    // Apify numbers missing -> line omitted cleanly.
+    // Apify numbers missing -> stats line omitted cleanly, price stays.
     const noApify = bootDashboard({
       routes: {
         "/api/opportunities?limit=200": [200, { opportunities: [] }],
-        "/api/products": [200, sampleProducts(5, null)],
+        "/api/products": [200, sampleProducts(5, null, null)],
       },
     });
     await noApify.settle();
     const out2 = noApify.$("#today-root").innerHTML;
-    assert.ok(out2.includes("Apify tools") && !out2.includes("used in the last 30 days"), "missing apify stats must leave that line out");
+    assert.ok(out2.includes("Apify tools") && out2.includes("Per result") && !out2.includes("used in the last 30 days"), "missing apify stats must leave that part out");
+    assert.ok(out2.includes("Affiliate links") && !out2.includes("clicks in"), "missing partner clicks must leave that line out");
   });
 
-  it("with a token: renders full order including Check before spending time, public blocks, Job search sources + old marker, without wiping private DOM or open details on partial repaint", async () => {
+  it("with a token: renders full order including Check before spending time, public blocks, Job search sources + old marker, without wiping private DOM or open archive on partial repaint", async () => {
     const payload = todayFixture();
     payload.needs_review = [{ id: 31, source: "userinterviews", kind: "study", title: "Verify study", url: "https://www.userinterviews.com/studies/31", pay_text: "$100", fit: 5, status: "new", notes: "", score: 0, eligibility: { status: "unknown", reason: "Check Norway" } }];
     const recentIso = new Date(Date.now() - 2 * 86400000).toISOString();
@@ -3904,22 +3970,20 @@ describe("Start tab: public-first layout, full brief, products, archive and host
       },
     });
     await app.settle();
-    // Simulate user opening the killed <details> and check private slot identity before products arrive.
+    // Open Dropped and verify private-top + open archive stay intact when products arrive.
     const privateSlot = app.$("#today-root").querySelector('[data-today-slot="private-top"]');
     const archiveSlot = app.$("#today-root").querySelector('[data-today-slot="public-archive"]');
-    const fakeDetails = app.document.createElement("details");
-    fakeDetails.dataset.archiveGroup = "killed";
-    fakeDetails.open = true;
-    archiveSlot.appendChild(fakeDetails);
+    clickToday(app, todayButton({ todayAct: "archive-toggle", group: "killed" }));
+    assert.ok(archiveSlot.innerHTML.includes('data-group="killed" aria-expanded="true"'));
     const privateBefore = privateSlot.innerHTML;
 
-    // Now products arrive: must update only public-products without touching private-top or public-archive.
+    // Now products arrive: must update only public-self and public-other without touching private-top or public-archive.
     resolveProducts([200, sampleProducts(12)]);
     await app.settle();
     assert.equal(privateSlot.innerHTML, privateBefore, "arriving products must not wipe private-top");
-    assert.equal(archiveSlot.querySelector("details[data-archive-group]").open, true, "arriving products must not close an opened details");
+    assert.ok(archiveSlot.innerHTML.includes('data-group="killed" aria-expanded="true"'), "arriving products must not close an opened archive group");
 
-    // Verify full rendered order and that an opportunities repaint preserves opened <details>.
+    // Verify full rendered order and that an opportunities repaint preserves opened archive groups.
     let healthCalls = 0;
     const app2 = bootDashboard({
       token: "tok",
@@ -3938,11 +4002,13 @@ describe("Start tab: public-first layout, full brief, products, archive and host
       "Open paid work",
       "In progress",
       "Check before spending time",
+      "Runs by itself",
+      "Needs your time",
       "Do this first",
       "Then, in this order",
-      "What is online",
-      "On hold",
-      "Tried and stopped",
+      "What is online besides",
+      "On hold (6)",
+      "Dropped (14)",
       "Job search",
     ].map((h) => out.indexOf(h));
     assert.ok(order.every((i) => i !== -1), `missing a section in signed-in view: ${order}`);
@@ -3956,15 +4022,13 @@ describe("Start tab: public-first layout, full brief, products, archive and host
     const alLine = out.slice(alAt, out.indexOf("</li>", alAt));
     assert.ok(!alLine.includes(">old</span>"), "fresh sources must not be marked old");
 
-    // Re-running opportunities refresh while a <details> is open must keep the open attribute.
+    // Re-running opportunities refresh while an archive group is open must keep it open.
     const archiveSlot2 = app2.$("#today-root").querySelector('[data-today-slot="public-archive"]');
-    const openDetails = app2.document.createElement("details");
-    openDetails.dataset.archiveGroup = "killed";
-    openDetails.open = true;
-    archiveSlot2.appendChild(openDetails);
+    clickToday(app2, todayButton({ todayAct: "archive-toggle", group: "killed" }));
+    assert.ok(archiveSlot2.innerHTML.includes('data-group="killed" aria-expanded="true"'));
     app2.$("#api-retry").click();
     await app2.settle();
-    assert.ok(archiveSlot2.innerHTML.includes('<details class="archive-more" data-archive-group="killed" open>'), "opportunities repaint must preserve opened details");
+    assert.ok(archiveSlot2.innerHTML.includes('data-group="killed" aria-expanded="true"'), "opportunities repaint must preserve opened archive group");
   });
 
   it("escapes hostile markup and blocks javascript: URLs in titles, steps, sources and products", async () => {
@@ -4004,13 +4068,15 @@ describe("Start tab: public-first layout, full brief, products, archive and host
         "/api/products": [200, {
           checked_at: new Date().toISOString(),
           apify: null,
+          partner_clicks: null,
           products: [
-            { id: "evil", name: '<script>prod()</script>', url: "javascript:alert(1)", group: "earn", text: '<img src=x onerror=alert(1)> "q"', state: "up" },
+            { id: "evil", name: '<script>prod()</script>', url: "javascript:alert(1)", group: "self", text: '<img src=x onerror=alert(1)> "q"', price: "<b>price</b>", state: "up" },
           ],
         }],
       },
     });
     await app.settle();
+    clickToday(app, todayButton({ todayAct: "archive-toggle", group: "killed" }));
     const out = app.$("#today-root").innerHTML;
     assert.ok(!out.includes("<script>"), "raw <script> must never appear in Start HTML");
     assert.ok(!out.includes("<img "), "raw <img> must never appear in Start HTML");
@@ -4019,6 +4085,8 @@ describe("Start tab: public-first layout, full brief, products, archive and host
     assert.ok(!out.includes('onclick="bad()'), "quotes must never break out of href attributes");
     assert.ok(out.includes("&lt;script&gt;alert(&quot;t&quot;)&lt;/script&gt;"), "escaped title must still render safely");
     assert.ok(out.includes("&lt;script&gt;prod()&lt;/script&gt;"), "escaped product name must still render safely");
+    assert.ok(out.includes("&lt;b&gt;price&lt;/b&gt;"), "escaped price must still render safely");
+    assert.ok(out.includes("&lt;script&gt;dead()&lt;/script&gt;"), "escaped dropped reason must still render safely");
     assert.ok(out.includes('<a href="https://safe.example/" target="_blank" rel="noreferrer">safe.example</a>&quot;onclick=&quot;bad()'));
   });
 });
@@ -4183,5 +4251,710 @@ describe("Round 2 fixes: ranges, job search copy, modals, sign-in scroll, words 
     otherTab.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
     await otherTab.settle();
     assert.deepEqual(otherTab.scrolls, [], "signing in from Priority list must not scroll");
+  });
+});
+
+describe("Plain states, reasons, dropped list, self-running first tab and backward compatibility", () => {
+  const FORBIDDEN_RAW_RE = /\b(backlog|researching|testing|scaling|killed|kill|post-mortem)\b/i;
+
+  function visibleFromHtml(markup) {
+    const s = String(markup ?? "");
+    const attrs = [];
+    for (const m of s.matchAll(/\b(?:title|placeholder|aria-label)="([^"]*)"/gi)) attrs.push(m[1]);
+    const text = s
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'");
+    return `${text} ${attrs.join(" ")}`;
+  }
+
+  const mkRow = (id, over = {}) => ({
+    id, slug: `row-${id}`, title: `Offer ${id}`, one_liner: `Plain summary ${id}`, category: "tools",
+    status: "backlog", value: 6, effort: 3, confidence: 6, fit: 7, score: 1000 - id * 10,
+    est_monthly_low: 200, est_monthly_high: 800, time_to_first_dollar: "1 week",
+    capital_needed: "$0", source: "manual", source_url: "", brief_count: 1, experiment_count: 0,
+    brief_summary: `Short brief ${id}`, brief_first_steps: `1. Step ${id}`, needs_review: 0,
+    updated_at: `2026-12-${String(Math.min(28, 10 + id)).padStart(2, "0")}T10:00:00Z`,
+    ...over,
+  });
+
+  const everyStateOpps = () => [
+    mkRow(1, { status: "backlog", title: "Alpha offer", needs_review: 1, score: 900 }),
+    mkRow(2, { status: "researching", title: "Beta offer", score: 850 }),
+    mkRow(3, { status: "testing", title: "Gamma offer", experiment_count: 0, score: 800 }),
+    mkRow(4, { status: "testing", title: "Delta offer", experiment_count: 1, score: 750 }),
+    mkRow(5, { status: "scaling", title: "Epsilon offer", score: 9999 }),
+    mkRow(6, { status: "paused", title: "Zeta offer", brief_summary: "Paused. needs ten local shops.", score: 700, updated_at: "2026-12-20T10:00:00Z" }),
+    mkRow(7, { status: "killed", title: "Eta offer", brief_summary: "Stopped. A forum question, not an offer.", score: 100, updated_at: "2026-12-22T10:00:00Z" }),
+    mkRow(8, { status: "waiting_reply", title: "Theta offer", score: 650 }),
+  ];
+
+  const everyStateExps = () => [
+    { id: 10, opportunity_id: 4, opportunity_title: "Delta offer", name: "Exp planned", status: "planned", days_in_status: 4, target: "1 sale", metric: "sales" },
+    { id: 11, opportunity_id: 2, opportunity_title: "Beta offer", name: "Exp running", status: "running", days_in_status: 2, target: "3 replies", metric: "replies" },
+    { id: 12, opportunity_id: 1, opportunity_title: "Alpha offer", name: "Exp worked", status: "won", result: "Got two buyers", post_mortem: "Clear demand", revenue_cents: 5000, spent_cents: 0, ended_at: "2026-12-21T10:00:00Z" },
+    { id: 13, opportunity_id: 1, opportunity_title: "Alpha offer", name: "Exp miss", status: "lost", result: "No buyers", post_mortem: "Price too high", revenue_cents: 0, spent_cents: 1000, ended_at: "2026-12-20T10:00:00Z" },
+    { id: 14, opportunity_id: 6, opportunity_title: "Zeta offer", name: "Exp hold", status: "paused" },
+    { id: 15, opportunity_id: 999, opportunity_title: null, orphaned: true, name: "Exp stray", status: "planned" },
+  ];
+
+  const everyStateRuns = () => [
+    { id: 3, agent: "triage", trigger: "manual", started_at: "2026-12-22T09:00:00Z", finished_at: "2026-12-22T09:01:00Z", status: "ok", signals_seen: 5, added: 1, updated: 0, briefs: 1, ai_calls: 1, error: "" },
+    { id: 2, agent: "triage", trigger: "manual", started_at: "2020-01-01T00:00:00Z", finished_at: "", status: "running", signals_seen: 2, added: 0, updated: 0, briefs: 0, ai_calls: 0, error: "" },
+    { id: 1, agent: "triage", trigger: "manual", started_at: "2026-12-21T09:00:00Z", finished_at: "2026-12-21T09:01:00Z", status: "error", signals_seen: 0, added: 0, updated: 0, briefs: 0, ai_calls: 0, error: "timed out" },
+  ];
+
+  const everyStateToday = () => ({
+    ...todayFixture(),
+    leads: [
+      { id: 101, source: "board", kind: "gig", title: "Short audit", url: "https://example.com/1", pay_text: "$50/hr", hourly_usd: 50, fit: 8, status: "new", notes: "", score: 40 },
+    ],
+    in_progress: [
+      { id: 102, source: "board", kind: "gig", title: "Review task", url: "https://example.com/2", pay_text: "$60/hr", hourly_usd: 60, fit: 8, status: "applied", notes: "", score: 48 },
+      { id: 103, source: "board", kind: "gig", title: "Active task", url: "https://example.com/3", pay_text: "$70/hr", hourly_usd: 70, fit: 8, status: "doing", notes: "", score: 56 },
+      { id: 104, source: "board", kind: "gig", title: "Won task", url: "https://example.com/4", pay_text: "$80/hr", hourly_usd: 80, fit: 8, status: "won", notes: "", score: 64 },
+      { id: 105, source: "board", kind: "gig", title: "Missed task", url: "https://example.com/5", pay_text: "$50/hr", hourly_usd: 50, fit: 8, status: "lost", notes: "", score: 40 },
+      { id: 106, source: "board", kind: "gig", title: "Skipped task", url: "https://example.com/6", pay_text: "$50/hr", hourly_usd: 50, fit: 8, status: "skipped", notes: "", score: 40 },
+      { id: 107, source: "board", kind: "gig", title: "Closed task", url: "https://example.com/7", pay_text: "$50/hr", hourly_usd: 50, fit: 8, status: "expired", notes: "", score: 40 },
+    ],
+    lead_counts: { new: 1, applied: 1, doing: 1 },
+  });
+
+  const everyStateProducts = () => ({
+    checked_at: new Date().toISOString(),
+    apify: { tools: 10, tools_used_30d: 3 },
+    partner_clicks: { days: 30, clicks: 12 },
+    products: [
+      { id: "apify", name: "Apify tools", url: "https://apify.com/vimplement", group: "self", text: "Small paid tools.", price: "Per result", state: "up" },
+      { id: "partner-links", name: "Affiliate links", url: "https://vimplement-tools.pages.dev/compliance-audit/", group: "self", text: "Links on free checks.", state: "down" },
+      { id: "angle-lab", name: "Angle Lab", url: "https://specads.pages.dev/", group: "work", text: "Short video ads.", state: "up" },
+      { id: "vinvest", name: "VInvest", url: "https://vlinvest.pages.dev/", group: "demo", text: "Planning demo.", state: "unknown" },
+    ],
+  });
+
+  it("statusLabel maps every documented state and capitalizes unknown values without breaking", () => {
+    const label = shippedStatusLabel();
+    const expected = [
+      ["idea", "backlog", "Next"], ["idea", "researching", "Checking"], ["idea", "testing", "Trying now"],
+      ["idea", "scaling", "Running"], ["idea", "paused", "On hold"], ["idea", "killed", "Dropped"],
+      ["experiment", "planned", "Planned"], ["experiment", "running", "Running"], ["experiment", "won", "Worked"],
+      ["experiment", "lost", "Did not work"], ["experiment", "paused", "On hold"],
+      ["job", "new", "New"], ["job", "applied", "Applied"], ["job", "doing", "Working on it"],
+      ["job", "won", "Got it"], ["job", "lost", "Not this time"], ["job", "skipped", "Skipped"], ["job", "expired", "Closed"],
+    ];
+    for (const [kind, stored, want] of expected) {
+      assert.equal(label(stored, kind), want, `${kind}:${stored}`);
+    }
+    assert.equal(label("mystery_state", "idea"), "Mystery_state");
+    assert.equal(label("custom", "job"), "Custom");
+    assert.equal(label("constructor", "idea"), "Constructor");
+    assert.equal(label("", "idea"), "");
+    assert.equal(label(null, "idea"), "");
+  });
+
+  it("styles Dropped grey and keeps red for errors (Not answering, error, orphaned)", () => {
+    assert.ok(/\.st-killed\s*\{\s*background:\s*var\(--wash\);\s*color:\s*var\(--muted\);/.test(css), "Dropped pill must be grey");
+    assert.ok(/\.st-error\s*\{\s*background:\s*var\(--red-wash\);\s*color:\s*var\(--red\);/.test(css), "error pill must stay red");
+    assert.ok(js.includes('down: ["Not answering", "st-error"]'), "Not answering must use st-error");
+    assert.ok(js.includes('<span class="pill st-error">error</span>'), "run error pill must use st-error");
+  });
+
+  for (const mode of ["signed out", "signed in"]) {
+    it(`no visible text, chips, choices, titles or messages hold forbidden raw words (${mode})`, async () => {
+      const token = mode === "signed in" ? "tok" : "";
+      const opps = everyStateOpps();
+      const exps = everyStateExps();
+      const inlineRowText = (row) => (row && row.children ? row.children : [])
+        .map((c) => `${c.placeholder || ""} ${c["aria-label"] || ""} ${c.textContent || ""}`).join(" ");
+      const app = bootDashboard({
+        token,
+        routes: {
+          "/api/opportunities?limit=200": [200, { opportunities: opps }],
+          "/api/opportunities/1": [200, { opportunity: { ...opps[0], notes: "UNREVIEWED" }, briefs: [{ version: 1, summary: "Summary", what_works: "Works", risks: "Risks", first_steps: "1. Go", author: "manual", created_at: "2026-12-20" }], experiments: [exps[2], exps[3]] }],
+          "/api/opportunities/7": [200, { opportunity: { ...opps[6], notes: "[2026-12-29 killed] Stopped. A forum question, not an offer." }, briefs: [{ version: 1, summary: "Stopped. A forum question, not an offer.", what_works: "", risks: "", first_steps: "", author: "manual", created_at: "2026-12-20" }], experiments: [] }],
+          "PATCH /api/opportunities/1": [200, { id: 1, score: 900 }],
+          "/api/experiments": [200, { experiments: exps }],
+          "POST /api/experiments": [201, { id: 99 }],
+          "PATCH /api/experiments/10": [200, { id: 10, status: "lost" }],
+          "/api/runs?limit=20": [200, { runs: everyStateRuns() }],
+          "/api/health": [200, { ok: true, db: "up", decisions_last_7d: 0, vetted_last_7d: 1, vetted_no_experiment: 1, unreviewed: 1, bare_without_brief: 0, noise_24h: 2 }],
+          "/api/products": [200, everyStateProducts()],
+          "/api/today": [200, everyStateToday()],
+          "PATCH /api/leads/101": [200, { id: 101, status: "applied" }],
+          "PATCH /api/leads/102": [200, { id: 102, status: "doing" }],
+          "PATCH /api/leads/103": [200, { id: 103, status: "won" }],
+        },
+      });
+      await app.settle();
+
+      // Open archive groups on Start tab too so every section is checked.
+      clickToday(app, todayButton({ todayAct: "archive-toggle", group: "paused" }));
+      clickToday(app, todayButton({ todayAct: "archive-toggle", group: "killed" }));
+      // Open dropped rows inside Priority list under All.
+      app.$("#ledger-body").dispatch("click", { target: { closest: (sel) => (sel === "#ledger-dropped-toggle" ? {} : null) } });
+
+      const surfaces = [
+        ["index.html", visibleFromHtml(html)],
+        ["Start tab", visibleFromHtml(app.$("#today-root").innerHTML)],
+        ["Start-here strip", visibleFromHtml(app.$("#start-here").innerHTML)],
+        ["Priority table (All + opened dropped)", visibleFromHtml(app.$("#ledger-body").innerHTML)],
+        ["Status chips", app.allChips.map((c) => `${c.textContent} ${c.title}`).join(" ")],
+        ["Experiments summary", visibleFromHtml(app.$("#exp-summary").innerHTML || app.$("#exp-summary").textContent)],
+        ["Experiments board", visibleFromHtml(app.$("#board").innerHTML)],
+        ["Research log", visibleFromHtml(app.$("#runs-body").innerHTML)],
+        ["Agent pill", `${app.$("#agent-text").textContent} ${app.$("#agent-pill").title}`],
+      ];
+
+      // Also check Review queue surface.
+      app.reviewChip.click();
+      await app.settle();
+      surfaces.push(["Review queue", visibleFromHtml(app.$("#ledger-body").innerHTML)]);
+
+      // Also check empty-list states across tabs.
+      const emptyApp = bootDashboard({
+        token,
+        routes: {
+          "/api/opportunities?limit=200": [200, { opportunities: [] }],
+          "/api/experiments": [200, { experiments: [] }],
+          "/api/runs?limit=20": [200, { runs: [] }],
+          "/api/health": [200, { ok: true, db: "up" }],
+          "/api/products": [200, { checked_at: new Date().toISOString(), apify: null, partner_clicks: null, products: [] }],
+          "/api/today": [200, { money: { month: "2026-12", previous_month: "2026-11", this_month: {}, last_month: {}, all_time: {}, by_source_this_month: {} }, recent_money: [], leads: [], in_progress: [], lead_counts: {}, lines: [], collector: null, sources: [], time: "2026-12-29T08:00:00Z" }],
+        },
+      });
+      await emptyApp.settle();
+      surfaces.push(["Start tab (empty)", visibleFromHtml(emptyApp.$("#today-root").innerHTML)]);
+      surfaces.push(["Priority table (empty)", visibleFromHtml(emptyApp.$("#ledger-body").innerHTML)]);
+      emptyApp.reviewChip.click();
+      await emptyApp.settle();
+      surfaces.push(["Review queue (empty)", visibleFromHtml(emptyApp.$("#ledger-body").innerHTML)]);
+      surfaces.push(["Experiments summary (empty)", visibleFromHtml(emptyApp.$("#exp-summary").innerHTML || emptyApp.$("#exp-summary").textContent)]);
+      surfaces.push(["Research log (empty)", visibleFromHtml(emptyApp.$("#runs-body").innerHTML)]);
+
+      // Open Drawer on unreviewed idea (with experiments & admin zone) and on dropped idea.
+      clickToday(app, todayButton({ todayAct: "line", id: "1" }));
+      await app.settle();
+      surfaces.push(["Drawer (active + experiments)", visibleFromHtml(app.$("#drawer-body").innerHTML)]);
+      surfaces.push(["Drawer admin zone", visibleFromHtml(app.$("#admin-zone").innerHTML)]);
+
+      clickToday(app, todayButton({ todayAct: "line", id: "7" }));
+      await app.settle();
+      surfaces.push(["Drawer (dropped)", visibleFromHtml(app.$("#drawer-body").innerHTML)]);
+
+      // Also check modals, inline prompts and action toasts when signed in.
+      if (token) {
+        app.$("#btn-add").click();
+        surfaces.push(["Add opportunity modal", visibleFromHtml(app.$("#modal-form").innerHTML)]);
+        app.$("#modal").close();
+        app.$("#btn-add-exp").click();
+        surfaces.push(["Log experiment modal", visibleFromHtml(app.$("#modal-form").innerHTML)]);
+        app.$("#modal").close();
+
+        // Drop inline prompt, cancel toast and confirm toast (via Start-here Drop button on id 1).
+        app.$("#start-here-kill").click();
+        await app.settle();
+        let dropRow = app.find(app.$("#ledger-body"), ".pm-inline");
+        assert.ok(dropRow, "Drop must open an inline reason row");
+        surfaces.push(["Drop inline prompt", inlineRowText(dropRow)]);
+        dropRow.children[2].dispatch("click");
+        surfaces.push(["Drop cancel toast", app.$("#toast").textContent]);
+
+        app.$("#start-here-kill").click();
+        await app.settle();
+        dropRow = app.find(app.$("#ledger-body"), ".pm-inline");
+        dropRow.children[0].value = "Not a real offer";
+        dropRow.children[1].dispatch("click");
+        await app.settle();
+        surfaces.push(["Drop confirm toast", app.$("#toast").textContent]);
+
+        // Vet toast (via Start-here Vet button on id 1).
+        app.$("#start-here-vet").click();
+        await app.settle();
+        surfaces.push(["Vet toast", app.$("#toast").textContent]);
+
+        // Vet & log starter toast (run shipped starter helper against the same statusLabel).
+        const sStart = js.indexOf("function cleanUnreviewed");
+        const sEnd = js.indexOf("const DETAIL_CACHE_TTL_MS", sStart);
+        const mStart = js.indexOf("const money = ");
+        const mEnd = js.indexOf("const moneyCents", mStart);
+        const fsStart = js.indexOf("const firstStepsFirstLine");
+        const fsEnd = js.indexOf("function renderStartHere", fsStart);
+        const rStart = js.indexOf("const findPlannedStarter");
+        const rEnd = js.indexOf("async function killOpportunity", rStart);
+        const starterToasts = [];
+        const starterRow = { id: 1, title: "Alpha offer", notes: "UNREVIEWED", one_liner: "Plain summary", brief_first_steps: null, est_monthly_low: 0, est_monthly_high: 100 };
+        const starterFn = new Function("state", "api", "toast", "openAdminModal", "startExperiment",
+          "refreshTargets", "refreshReview", "renderLedger", "advanceReviewFocus", "Date", "statusLabel",
+          `${js.slice(sStart, sEnd)}${js.slice(mStart, mEnd)}${js.slice(fsStart, fsEnd)}${js.slice(rStart, rEnd)}; return vetAndLogStarterInner;`)(
+          { token: "tok", reviewList: [starterRow], opportunities: [starterRow], experiments: [], reviewOnly: false },
+          async () => ({ id: 99 }), (m) => starterToasts.push(m), () => {}, () => {},
+          async () => {}, async () => {}, () => {}, () => {}, Date, shippedStatusLabel());
+        await starterFn(1);
+        surfaces.push(["Starter toast", starterToasts.join(" ")]);
+
+        // Experiment lose prompt, cancel toast and confirm toast.
+        const fireBoard = (attr, key, val) => app.$("#board").dispatch("click", {
+          target: { closest: (sel) => (sel === `[${attr}]` ? { dataset: { [key]: val }, closest: () => null } : null) },
+        });
+        fireBoard("data-lose-exp", "loseExp", "10");
+        let loseRow = app.find(app.$("#board"), ".pm-inline");
+        assert.ok(loseRow, "Experiment Did not work must open an inline reason row");
+        surfaces.push(["Experiment lose inline prompt", inlineRowText(loseRow)]);
+        loseRow.children[2].dispatch("click");
+        surfaces.push(["Experiment lose cancel toast", app.$("#toast").textContent]);
+
+        fireBoard("data-lose-exp", "loseExp", "10");
+        loseRow = app.find(app.$("#board"), ".pm-inline");
+        loseRow.children[0].value = "No buyers";
+        loseRow.children[1].dispatch("click");
+        await app.settle();
+        surfaces.push(["Experiment lose confirm toast", app.$("#toast").textContent]);
+
+        // Experiment win prompt, cancel toast and confirm toast.
+        fireBoard("data-win-exp", "winExp", "10");
+        let winRow = app.find(app.$("#board"), ".pm-inline");
+        assert.ok(winRow, "Experiment Worked must open an inline row");
+        surfaces.push(["Experiment win inline prompt", inlineRowText(winRow)]);
+        winRow.children[5].dispatch("click");
+        surfaces.push(["Experiment win cancel toast", app.$("#toast").textContent]);
+
+        fireBoard("data-win-exp", "winExp", "10");
+        winRow = app.find(app.$("#board"), ".pm-inline");
+        winRow.children[3].value = "Two buyers";
+        winRow.children[4].dispatch("click");
+        await app.settle();
+        surfaces.push(["Experiment win confirm toast", app.$("#toast").textContent]);
+
+        // Job move prompts and toasts (applied, working on it, got it, not this time, skipped).
+        for (const [leadId, st] of [["101", "applied"], ["101", "skipped"], ["102", "doing"], ["103", "won"], ["103", "lost"]]) {
+          const card = app.document.createElement("li");
+          clickToday(app, todayButton({ todayAct: "lead", id: leadId, status: st }, card));
+          const leadRow = app.find(card, ".lead-note-row");
+          assert.ok(leadRow, `lead move ${st} must open an inline row`);
+          surfaces.push([`Job ${st} prompt`, inlineRowText(leadRow)]);
+          leadRow.children[1].dispatch("click");
+          await app.settle();
+          surfaces.push([`Job ${st} toast`, app.$("#toast").textContent]);
+        }
+      }
+
+      for (const [name, text] of surfaces) {
+        assert.ok(String(text || "").trim().length > 0, `${mode} / ${name} rendered empty`);
+        const hit = FORBIDDEN_RAW_RE.exec(text);
+        assert.equal(hit, null, `${mode} / ${name} leaked raw word "${hit && hit[0]}" in: ${text.slice(Math.max(0, (hit ? hit.index : 0) - 40), (hit ? hit.index : 0) + 60)}`);
+      }
+      // Verify unknown state renders capitalized without crashing.
+      app.statusChips[0].click();
+      assert.ok(app.$("#ledger-body").innerHTML.includes(">Waiting_reply</span>"), "unknown status must render with capital first letter");
+    });
+  }
+
+  it("reasons strip leading words, fall back to one-liner or default, and escape HTML in table, Start tab and drawer top", async () => {
+    const start = js.indexOf("function cleanReasonText");
+    const end = js.indexOf("const byNewestUpdated", start);
+    const { ideaReason } = new Function(`${js.slice(start, end)}; return { ideaReason };`)();
+
+    assert.equal(ideaReason({ brief_summary: "Stopped. A question on a forum, not an idea." }), "A question on a forum, not an idea.");
+    assert.equal(ideaReason({ brief_summary: "Paused. it needs ten local companies." }), "It needs ten local companies.");
+    assert.equal(ideaReason({ brief_summary: "Dropped. already covered by another tool." }), "Already covered by another tool.");
+    assert.equal(ideaReason({ brief_summary: "On hold. waiting on partner reply." }), "Waiting on partner reply.");
+    assert.equal(ideaReason({ brief_summary: "needs local proof" }), "Needs local proof");
+    assert.equal(ideaReason({ brief_summary: "Stopped.", one_liner: "directory for bakeries" }), "Directory for bakeries");
+    assert.equal(ideaReason({ brief_summary: "", one_liner: "small billing tool" }), "Small billing tool");
+    assert.equal(ideaReason({ brief_summary: "", one_liner: "" }), "No reason was written down.");
+    assert.equal(ideaReason({ brief_summary: null, one_liner: null }), "No reason was written down.");
+
+    const opps = [
+      mkRow(1, { status: "backlog", title: "Active Idea", one_liner: "Active one-liner", brief_summary: "Active brief" }),
+      mkRow(2, { status: "paused", title: "Held Idea", one_liner: "Held one-liner", brief_summary: "Paused. needs five test shops." }),
+      mkRow(3, { status: "killed", title: "Html Dropped", one_liner: "Old line", brief_summary: "Stopped. <script>alert(1)</script><b>bad</b>" }),
+      mkRow(4, { status: "killed", title: "Blank Dropped", one_liner: "", brief_summary: "" }),
+    ];
+    const app = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: opps }],
+        "/api/opportunities/3": [200, {
+          opportunity: { ...opps[2], notes: "" },
+          briefs: [{ version: 1, summary: "Stopped. <script>alert(1)</script><b>bad</b>", what_works: "", risks: "", first_steps: "", author: "manual", created_at: "2026-12-20" }],
+          experiments: [],
+        }],
+        "/api/opportunities/4": [200, { opportunity: { ...opps[3], notes: "" }, briefs: [], experiments: [] }],
+        "/api/products": [200, everyStateProducts()],
+      },
+    });
+    await app.settle();
+
+    // Table: held idea replaces one-liner with cleaned reason; active keeps one-liner.
+    const tableAll = app.$("#ledger-body").innerHTML;
+    assert.ok(tableAll.includes("Active one-liner"), "active row must keep its one-liner");
+    assert.ok(tableAll.includes("Needs five test shops.") && !tableAll.includes("Held one-liner"), "on-hold row must replace one-liner with cleaned reason");
+
+    // Open dropped rows in table: HTML reason comes out as escaped text, blank uses default.
+    app.$("#ledger-body").dispatch("click", { target: { closest: (sel) => (sel === "#ledger-dropped-toggle" ? {} : null) } });
+    const tableOpen = app.$("#ledger-body").innerHTML;
+    assert.ok(tableOpen.includes("&lt;script&gt;alert(1)&lt;/script&gt;&lt;b&gt;bad&lt;/b&gt;"), "HTML reason in table must render as text");
+    assert.ok(!tableOpen.includes("<script>alert(1)</script>"), "table must never render raw HTML from reason");
+    assert.ok(tableOpen.includes("No reason was written down."), "blank dropped row must show fallback reason");
+
+    // First tab: open On hold and Dropped -> reasons appear and HTML is escaped.
+    clickToday(app, todayButton({ todayAct: "archive-toggle", group: "paused" }));
+    clickToday(app, todayButton({ todayAct: "archive-toggle", group: "killed" }));
+    const startHtml = app.$("#today-root").innerHTML;
+    assert.ok(startHtml.includes("Needs five test shops."), "Start tab On hold must show cleaned reason");
+    assert.ok(startHtml.includes("&lt;script&gt;alert(1)&lt;/script&gt;&lt;b&gt;bad&lt;/b&gt;") && !startHtml.includes("<script>alert(1)</script>"), "Start tab Dropped must escape HTML in reason");
+    assert.ok(startHtml.includes("No reason was written down."), "Start tab Dropped must show fallback reason");
+
+    // Detail drawer top: reason block sits above Facts and escapes HTML.
+    clickToday(app, todayButton({ todayAct: "line", id: "3" }));
+    await app.settle();
+    const drawer3 = app.$("#drawer-body").innerHTML;
+    assert.ok(drawer3.includes('<div class="drawer-reason"><b>Reason:</b> &lt;script&gt;alert(1)&lt;/script&gt;&lt;b&gt;bad&lt;/b&gt;</div>'));
+    assert.ok(drawer3.indexOf("drawer-reason") < drawer3.indexOf("<h3>Facts</h3>"), "reason must sit at the top of the detail drawer");
+
+    clickToday(app, todayButton({ todayAct: "line", id: "4" }));
+    await app.settle();
+    assert.ok(app.$("#drawer-body").innerHTML.includes('<div class="drawer-reason"><b>Reason:</b> No reason was written down.</div>'));
+  });
+
+  it("counts chips, hides 0-count chips unless chosen, toggles dropped under All, preserves open state on refresh, and handles Dropped chip directly", async () => {
+    let opps = [
+      ...Array.from({ length: 6 }, (_, i) => mkRow(1 + i, { status: "backlog", title: `Next ${i + 1}` })),
+      mkRow(10, { status: "testing", title: "Trying one" }),
+      ...Array.from({ length: 4 }, (_, i) => mkRow(20 + i, { status: "scaling", title: `Running ${i + 1}`, score: 9000 + i })),
+      ...Array.from({ length: 3 }, (_, i) => mkRow(30 + i, { status: "paused", title: `Held ${i + 1}`, brief_summary: `Paused. hold ${i + 1}` })),
+      mkRow(40, { status: "killed", title: "Older drop", brief_summary: "Stopped. old reason", updated_at: "2026-12-01T10:00:00Z" }),
+      mkRow(41, { status: "killed", title: "Newest drop", brief_summary: "Stopped. new reason", updated_at: "2026-12-25T10:00:00Z" }),
+      mkRow(42, { status: "killed", title: "Middle drop", brief_summary: "Dropped. mid reason", updated_at: "2026-12-15T10:00:00Z" }),
+    ];
+    let healthCalls = 0;
+    const app = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": () => [200, { opportunities: opps }],
+        "/api/health": () => (++healthCalls === 1 ? [500, { error: "blip" }] : [200, { ok: true }]),
+        "/api/products": [200, everyStateProducts()],
+      },
+    });
+    await app.settle();
+
+    const chipByStatus = (st) => app.statusChips.find((c) => c.dataset.status === st);
+    assert.equal(chipByStatus("").textContent, "All 14");
+    assert.equal(chipByStatus("backlog").textContent, "Next 6");
+    assert.equal(chipByStatus("researching").classList.contains("hidden"), true, "0-count Checking chip must be hidden");
+    assert.equal(chipByStatus("testing").textContent, "Trying now 1");
+    assert.equal(chipByStatus("scaling").textContent, "Running 4");
+    assert.equal(chipByStatus("paused").textContent, "On hold 3");
+    assert.equal(chipByStatus("killed").textContent, "Dropped 3");
+
+    // Under All: 14 active shown, 3 dropped hidden behind the toggle line.
+    let body = app.$("#ledger-body").innerHTML;
+    assert.ok(body.includes("Next 1") && body.includes("Running 1") && body.includes("Held 1"));
+    assert.ok(!body.includes("Newest drop") && !body.includes("Older drop"), "dropped rows must be hidden under All by default");
+    assert.ok(body.includes("3 dropped ideas. Most were news or other people's projects, not offers."));
+    assert.ok(body.includes('id="ledger-dropped-toggle"') && body.includes('aria-expanded="false">Show them</button>'));
+
+    // Click Show them -> opens newest first in the same table, button becomes Hide them with aria-expanded="true".
+    const clickDroppedToggle = () => app.$("#ledger-body").dispatch("click", {
+      target: { closest: (sel) => (sel === "#ledger-dropped-toggle" ? {} : null) },
+    });
+    clickDroppedToggle();
+    body = app.$("#ledger-body").innerHTML;
+    assert.ok(body.includes('aria-expanded="true">Hide them</button>'));
+    assert.ok(body.indexOf("Newest drop") < body.indexOf("Middle drop") && body.indexOf("Middle drop") < body.indexOf("Older drop"), "opened dropped rows must be newest first");
+    assert.ok(body.includes("New reason") && body.includes("Mid reason") && body.includes("Old reason"));
+
+    // Automatic refresh while open must NOT close them.
+    app.$("#api-retry").click();
+    await app.settle();
+    body = app.$("#ledger-body").innerHTML;
+    assert.ok(body.includes('aria-expanded="true">Hide them</button>') && body.includes("Newest drop"), "refresh must not close opened dropped rows");
+
+    // Click Hide them -> closes cleanly.
+    clickDroppedToggle();
+    body = app.$("#ledger-body").innerHTML;
+    assert.ok(body.includes('aria-expanded="false">Show them</button>') && !body.includes("Newest drop"));
+
+    // Choose Dropped chip directly -> shows dropped rows newest first with reasons, no toggle line.
+    chipByStatus("killed").click();
+    body = app.$("#ledger-body").innerHTML;
+    assert.ok(!body.includes("ledger-dropped-toggle"), "Dropped chip view must not show the All toggle bar");
+    assert.ok(!body.includes("Next 1"), "Dropped chip view must show only dropped rows");
+    assert.ok(body.indexOf("Newest drop") < body.indexOf("Middle drop") && body.indexOf("Middle drop") < body.indexOf("Older drop"));
+
+    // Chosen chip with 0 items stays visible until another chip is chosen.
+    chipByStatus("testing").click();
+    opps = opps.filter((o) => o.status !== "testing");
+    app.$("#api-retry").click();
+    await app.settle();
+    assert.equal(chipByStatus("testing").textContent, "Trying now 0");
+    assert.equal(chipByStatus("testing").classList.contains("hidden"), false, "chosen 0-count chip must stay visible");
+    chipByStatus("").click();
+    assert.equal(chipByStatus("testing").classList.contains("hidden"), true, "unchosen 0-count chip must hide");
+  });
+
+  it("excludes scaling from topOpportunity, Start here strip, Do this first and Then in this order", async () => {
+    const opps = [
+      mkRow(1, { status: "scaling", title: "Self Running Giant", score: 99999 }),
+      mkRow(2, { status: "backlog", title: "First Manual Offer", score: 5000 }),
+      mkRow(3, { status: "testing", title: "Second Manual Offer", score: 4000 }),
+    ];
+    const app = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: opps }],
+        "/api/opportunities/2": [200, { opportunity: opps[1], briefs: [], experiments: [] }],
+        "/api/products": [200, everyStateProducts()],
+      },
+    });
+    await app.settle();
+    const startHtml = app.$("#today-root").innerHTML;
+    const needsTime = startHtml.slice(startHtml.indexOf("Needs your time"), startHtml.indexOf("What is online besides"));
+    assert.ok(needsTime.includes("First Manual Offer") && needsTime.includes("Second Manual Offer"));
+    assert.ok(!needsTime.includes("Self Running Giant"), "scaling ideas must stay out of Needs your time");
+    assert.ok(app.$("#start-here").innerHTML.includes("First Manual Offer") && !app.$("#start-here").innerHTML.includes("Self Running Giant"));
+
+    // Only scaling + paused + killed -> Start here hides and Needs your time says no active plan.
+    const onlyAuto = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: [mkRow(1, { status: "scaling", title: "Auto Only", score: 99999 })] }],
+        "/api/products": [200, everyStateProducts()],
+      },
+    });
+    await onlyAuto.settle();
+    assert.equal(onlyAuto.$("#start-here").classList.contains("hidden"), true, "strip must hide when only scaling rows exist");
+    assert.ok(onlyAuto.$("#today-root").innerHTML.includes("No active plan right now."));
+  });
+
+  it("renders partner-links clicks for 0, 1, 12, and hides line for missing or odd values", async () => {
+    const renderClicks = async (partner_clicks) => {
+      const app = bootDashboard({
+        routes: {
+          "/api/opportunities?limit=200": [200, { opportunities: [] }],
+          "/api/products": [200, { ...everyStateProducts(), partner_clicks }],
+        },
+      });
+      await app.settle();
+      return app.$("#today-root").innerHTML;
+    };
+    assert.ok((await renderClicks({ days: 30, clicks: 0 })).includes("No clicks in 30 days"));
+    assert.ok((await renderClicks({ days: 30, clicks: 1 })).includes("1 click in 30 days"));
+    assert.ok((await renderClicks({ days: 30, clicks: 12 })).includes("12 clicks in 30 days"));
+    for (const odd of [null, undefined, {}, { days: 30 }, { days: 0, clicks: 5 }, { days: 30, clicks: -2 }, { days: 30, clicks: "12" }, { days: 30, clicks: 1.5 }]) {
+      const out = await renderClicks(odd);
+      assert.ok(!out.includes("clicks in") && !out.includes("click in"), `odd partner_clicks ${JSON.stringify(odd)} must show nothing`);
+    }
+  });
+
+  it("boots cleanly from a saved page state written by the previous version", async () => {
+    const prevSnapshot = {
+      run: { status: "ok", added: 2, updated: 1, briefs: 1, finished_at: "2026-12-20T10:00:00Z", started_at: "2026-12-20T09:59:00Z", savedAt: Date.now() - 60000 },
+      health: { noise_24h: 3, swept_total: 1, bare_without_brief: 0, unreviewed: 2, oldest_unreviewed_age_h: 4, inflow_paused: false, last_verdict: "2026-12-20", last_vetted: "2026-12-20", savedAt: Date.now() - 60000 },
+      review: { count: 2, age: " · oldest 4h", savedAt: Date.now() - 60000 },
+      top: { id: 5, title: "Old Top Pick", est_monthly_low: 500, est_monthly_high: 2000, capital_needed: "$0", brief_first_steps: "1. First step", needs_review: 1, savedAt: Date.now() - 60000 },
+    };
+    let resolveOpps;
+    const app = bootDashboard({
+      initialStorage: { aimoney_last_good: JSON.stringify(prevSnapshot) },
+      routes: {
+        "/api/opportunities?limit=200": () => new Promise((r) => { resolveOpps = r; }),
+        "/api/products": [200, everyStateProducts()],
+      },
+    });
+    // Synchronous boot paint from old snapshot: no crash, Drop (not Kill).
+    assert.ok(app.$("#start-here").innerHTML.includes("Old Top Pick"));
+    assert.ok(app.$("#start-here").innerHTML.includes(">Drop</button>") && !app.$("#start-here").innerHTML.includes(">Kill</button>"));
+    assert.equal(app.$("#review-count").textContent, 2);
+
+    // Live data arrives where id 5 is now scaling -> replaced by actionable id 2.
+    resolveOpps([200, { opportunities: [
+      mkRow(5, { status: "scaling", title: "Old Top Pick", score: 9999 }),
+      mkRow(2, { status: "backlog", title: "New Manual Pick", score: 500 }),
+    ] }]);
+    await app.settle();
+    assert.ok(app.$("#start-here").innerHTML.includes("New Manual Pick") && !app.$("#start-here").innerHTML.includes("Old Top Pick"));
+  });
+
+  it("request bodies still send stored DB values across modals, drawer, drop and jobs", async () => {
+    const opp = mkRow(7, { status: "backlog", title: "Drop Me", needs_review: 1 });
+    const app = bootDashboard({
+      token: "tok",
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: [opp] }],
+        "/api/opportunities/7": [200, { opportunity: { ...opp, notes: "UNREVIEWED" }, briefs: [], experiments: [] }],
+        "POST /api/opportunities": [201, { id: 8, score: 100 }],
+        "PATCH /api/opportunities/7": [200, { id: 7, score: 100 }],
+        "POST /api/experiments": [201, { id: 50 }],
+        "PATCH /api/leads/20": [200, { id: 20, status: "doing" }],
+        "/api/today": [200, todayFixture()],
+        "/api/products": [200, everyStateProducts()],
+      },
+    });
+    await app.settle();
+
+    // 1. Add opportunity modal: plain option labels, stored value in POST body.
+    app.$("#btn-add").click();
+    const addHtml = app.$("#modal-form").innerHTML;
+    assert.ok(addHtml.includes('<option value="backlog">Next</option>') && addHtml.includes('<option value="testing">Trying now</option>'));
+    Object.assign(app.$("#m-title"), { value: "New Idea" });
+    Object.assign(app.$("#m-status"), { value: "testing" });
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await app.settle();
+    assert.equal(fetched(app, "POST", "/api/opportunities")[0].body.status, "testing");
+
+    // 2. Log experiment modal: plain option labels, stored value in POST body.
+    app.$("#btn-add-exp").click();
+    const expHtml = app.$("#modal-form").innerHTML;
+    assert.ok(expHtml.includes('<option value="won" >Worked</option>') && expHtml.includes('<option value="lost" >Did not work</option>'));
+    Object.assign(app.$("#m-opp"), { value: "7" });
+    Object.assign(app.$("#m-name"), { value: "Small check" });
+    Object.assign(app.$("#m-status"), { value: "running" });
+    app.$("#modal-form").dispatch("submit", { submitter: { id: "m-save" } });
+    await app.settle();
+    assert.equal(fetched(app, "POST", "/api/experiments")[0].body.status, "running");
+
+    // 3. Drawer admin dropdown: plain labels, saving scaling sends stored "scaling", dropping sends stored "killed" + [YYYY-MM-DD killed] note.
+    clickToday(app, todayButton({ todayAct: "line", id: "7" }));
+    await app.settle();
+    const azHtml = app.$("#admin-zone").innerHTML;
+    assert.ok(azHtml.includes('<option value="scaling" >Running</option>') && azHtml.includes('<option value="killed" >Dropped</option>'));
+    Object.assign(app.$("#az-status"), { value: "scaling" });
+    Object.assign(app.$("#az-value"), { value: "6" });
+    Object.assign(app.$("#az-effort"), { value: "3" });
+    Object.assign(app.$("#az-conf"), { value: "6" });
+    Object.assign(app.$("#az-fit"), { value: "7" });
+    Object.assign(app.$("#az-money"), { value: "200,800" });
+    app.$("#az-save").click();
+    await app.settle();
+    assert.equal(fetched(app, "PATCH", "/api/opportunities/7")[0].body.status, "scaling");
+
+    Object.assign(app.$("#az-status"), { value: "killed" });
+    app.$("#az-save").click();
+    const pmRow = app.find(app.$("#admin-zone"), ".pm-inline");
+    assert.ok(pmRow, "dropping from admin zone must open inline reason row");
+    const [pmInput, pmOk] = pmRow.children;
+    assert.equal(pmInput.placeholder, "Why drop it?");
+    assert.equal(pmOk.textContent, "Drop");
+    pmInput.value = "Too crowded";
+    pmOk.dispatch("click");
+    await app.settle();
+    const dropPatch = fetched(app, "PATCH", "/api/opportunities/7")[1].body;
+    assert.equal(dropPatch.status, "killed");
+    assert.match(dropPatch.notes, /\[\d{4}-\d{2}-\d{2} killed\] Too crowded/);
+    assert.equal(app.$("#toast").textContent, "Dropped. The reason is saved.");
+
+    // 4. Job actions send stored statuses with natural plain-English confirm text and toasts.
+    const card = app.document.createElement("li");
+    clickToday(app, todayButton({ todayAct: "lead", id: "20", status: "doing" }, card));
+    const [, okBtn] = app.find(card, ".lead-note-row").children;
+    assert.equal(okBtn.textContent, "Mark as working on it");
+    okBtn.dispatch("click");
+    await app.settle();
+    assert.deepEqual(fetched(app, "PATCH", "/api/leads/20")[0].body, { status: "doing" });
+    assert.equal(app.$("#toast").textContent, "Marked as working on it");
+
+    clickToday(app, todayButton({ todayAct: "lead", id: "20", status: "lost" }, card));
+    const [, lostOk] = app.find(card, ".lead-note-row").children;
+    assert.equal(lostOk.textContent, 'Mark as "Not this time"');
+    lostOk.dispatch("click");
+    await app.settle();
+    assert.deepEqual(fetched(app, "PATCH", "/api/leads/20")[1].body, { status: "lost" });
+    assert.equal(app.$("#toast").textContent, 'Marked as "Not this time"');
+  });
+
+  it("detail drawer formats dated status marks in Notes, skips duplicate Research brief, and hides empty headings", async () => {
+    const rawTwoMarkNotes = [
+      "[2026-12-20 paused] Paused. Waiting on ten local buyers.",
+      "[2026-12-24 vetted] Human vetted; cap lifted.",
+      "[2026-12-29 killed] Stopped. The services stay online, nothing broke.",
+    ].join("\n");
+    const droppedOpp = mkRow(50, { status: "killed", title: "Dropped Multi-Mark", one_liner: "Short line" });
+    const pausedOpp = mkRow(51, { status: "paused", title: "Held With Risks", one_liner: "Short line" });
+    const bareActiveOpp = mkRow(52, { status: "backlog", title: "Bare Active", one_liner: "No brief yet" });
+    const partialActiveOpp = mkRow(53, { status: "backlog", title: "Partial Brief Active", one_liner: "Has steps only" });
+
+    const app = bootDashboard({
+      token: "tok",
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: [droppedOpp, pausedOpp, bareActiveOpp, partialActiveOpp] }],
+        "/api/opportunities/50": [200, {
+          opportunity: { ...droppedOpp, notes: rawTwoMarkNotes },
+          briefs: [{ version: 1, summary: "Stopped. The services stay online, nothing broke.", what_works: "", risks: "", first_steps: "", numbers_json: "[]", sources_json: "[]", author: "manual", created_at: "2026-12-29" }],
+          experiments: [],
+        }],
+        "/api/opportunities/51": [200, {
+          opportunity: { ...pausedOpp, notes: "[2026-12-21 paused] Paused. Needs ten local shops." },
+          briefs: [{ version: 1, summary: "Paused. Needs ten local shops.", what_works: "", risks: "Long sales cycle.", first_steps: "   ", numbers_json: "[]", sources_json: "[]", author: "manual", created_at: "2026-12-21" }],
+          experiments: [],
+        }],
+        "/api/opportunities/52": [200, {
+          opportunity: { ...bareActiveOpp, notes: "   \n  " },
+          briefs: [],
+          experiments: [],
+        }],
+        "/api/opportunities/53": [200, {
+          opportunity: { ...partialActiveOpp, notes: "" },
+          briefs: [{ version: 1, summary: "Strong buyer demand.", what_works: "", risks: "  ", first_steps: "1. Call five shops.", numbers_json: "[]", sources_json: "[]", author: "manual", created_at: "2026-12-28" }],
+          experiments: [],
+        }],
+        "PATCH /api/opportunities/50": [200, { id: 50, score: 100 }],
+        "/api/products": [200, everyStateProducts()],
+        "/api/today": [200, todayFixture()],
+      },
+    });
+    await app.settle();
+
+    // 1 + 2: Dropped idea with two status marks (+ one non-table mark) and a brief repeating the top Reason.
+    clickToday(app, todayButton({ todayAct: "line", id: "50" }));
+    await app.settle();
+    const d50 = app.$("#drawer-body").innerHTML;
+    assert.ok(d50.includes('<div class="drawer-reason"><b>Reason:</b> The services stay online, nothing broke.</div>'));
+    assert.ok(d50.includes("<h3>Notes</h3>"), "non-empty notes must keep its heading");
+    assert.ok(d50.includes("2026-12-20, on hold: Waiting on ten local buyers."), "first status mark must format cleanly without Paused.");
+    assert.ok(d50.includes("[2026-12-24 vetted] Human vetted; cap lifted."), "marks outside the label table must stay unchanged");
+    assert.ok(d50.includes("2026-12-29, dropped: The services stay online, nothing broke."), "second status mark must format cleanly without Stopped.");
+    assert.ok(!d50.includes("[2026-12-29 killed]") && !d50.includes("[2026-12-20 paused]"), "raw DB status marks must not show in Notes");
+    assert.ok(!d50.includes("<h3>Research brief</h3>"), "Research brief must be omitted when it only repeats Reason");
+    assert.ok(!d50.includes("<h3>What works</h3>") && !d50.includes("<h3>Risks</h3>") && !d50.includes("<h3>First steps</h3>"));
+
+    // Stored notes remain unchanged when saving an appended note from the admin zone.
+    Object.assign(app.$("#az-status"), { value: "killed" });
+    Object.assign(app.$("#az-value"), { value: "6" });
+    Object.assign(app.$("#az-effort"), { value: "3" });
+    Object.assign(app.$("#az-conf"), { value: "6" });
+    Object.assign(app.$("#az-fit"), { value: "7" });
+    Object.assign(app.$("#az-money"), { value: "200,800" });
+    Object.assign(app.$("#az-note"), { value: "Checked again" });
+    app.$("#az-save").click();
+    await app.settle();
+    const savedNotes = fetched(app, "PATCH", "/api/opportunities/50")[0].body.notes;
+    assert.ok(savedNotes.includes("[2026-12-20 paused] Paused.") && savedNotes.includes("[2026-12-29 killed] Stopped."), "stored notes must stay intact on write");
+
+    // 2 + 3: On-hold idea whose brief summary repeats Reason, while Risks has content and What works / First steps are empty.
+    clickToday(app, todayButton({ todayAct: "line", id: "51" }));
+    await app.settle();
+    const d51 = app.$("#drawer-body").innerHTML;
+    assert.ok(d51.includes('<div class="drawer-reason"><b>Reason:</b> Needs ten local shops.</div>'));
+    assert.ok(d51.includes("2026-12-21, on hold: Needs ten local shops."));
+    assert.ok(d51.includes("<h3>Research brief</h3>") && d51.includes("<h3>Risks</h3>") && d51.includes("Long sales cycle."));
+    assert.ok(!d51.includes("Paused. Needs ten local shops."), "repeated summary must be omitted from Research brief");
+    assert.ok(!d51.includes("<h3>What works</h3>") && !d51.includes("<h3>First steps</h3>"), "empty brief subsections must be omitted");
+
+    // 3: Bare active idea with whitespace-only notes and no brief shows no empty headings.
+    clickToday(app, todayButton({ todayAct: "line", id: "52" }));
+    await app.settle();
+    const d52 = app.$("#drawer-body").innerHTML;
+    for (const h of ["<h3>Notes</h3>", "<h3>Research brief</h3>", "<h3>What works</h3>", "<h3>Risks</h3>", "<h3>First steps</h3>"]) {
+      assert.ok(!d52.includes(h), `bare active idea must not render empty heading ${h}`);
+    }
+
+    // 3: Active idea with partial brief shows only populated headings.
+    clickToday(app, todayButton({ todayAct: "line", id: "53" }));
+    await app.settle();
+    const d53 = app.$("#drawer-body").innerHTML;
+    assert.ok(d53.includes("<h3>Research brief</h3>") && d53.includes("Strong buyer demand.") && d53.includes("<h3>First steps</h3>") && d53.includes("1. Call five shops."));
+    assert.ok(!d53.includes("<h3>Notes</h3>") && !d53.includes("<h3>What works</h3>") && !d53.includes("<h3>Risks</h3>"));
   });
 });

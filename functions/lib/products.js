@@ -5,21 +5,24 @@ const PRODUCT_TIMEOUT_MS = 6000;
 const MAX_PARALLEL = 6;
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const FAILURE_CACHE_TTL_MS = 60 * 1000;
-const CACHE_PATH = "/__cache/products/v1";
+const CACHE_PATH = "/__cache/products/v3";
 const APIFY_STORE_URL = "https://api.apify.com/v2/store?username=vimplement&limit=100";
+const PARTNER_CLICKS_URL = "https://vimplement-tools.pages.dev/api/partner-clicks";
 const PRODUCT_UA = "aimoney-lab/0.2 status-check";
 
 export const PRODUCTS = Object.freeze([
-  { id: "apify", name: "Apify tools", url: "https://apify.com/vimplement", group: "earn", text: "Small paid tools for checking companies, documents and public data." },
-  { id: "storewatch", name: "StoreWatch", url: "https://storewatch-app.pages.dev/", group: "earn", text: "Tells a shop when a competitor on Shopify changes a price or runs out of stock." },
-  { id: "angle-lab", name: "Angle Lab", url: "https://specads.pages.dev/", group: "earn", text: "Five short video ads for one product, delivered in 48 hours." },
-  { id: "csv-compare", name: "CSV Compare", url: "https://vimplement-csv-compare.pages.dev/", group: "earn", text: "Finds the differences between two CSV or Excel files. Sold once, no subscription." },
-  { id: "tender-radar", name: "Nordic Tender Radar", url: "https://nordic-tender-radar.levitinvlad.workers.dev/", group: "earn", text: "Finds public tenders in the Nordics and checks Norwegian companies." },
-  { id: "global-data", name: "Company and health data, worldwide", url: "https://global-x402.vimplement.no/", group: "earn", text: "Sanctions, company filings and medical trials, paid per lookup by other programs." },
-  { id: "nordic-data", name: "Tenders and company accounts, Nordics", url: "https://nordic-x402.vimplement.no/", group: "earn", text: "EU tenders and Norwegian accounts, paid per lookup by other programs." },
-  { id: "fakturaflyt", name: "Fakturaflyt", url: "https://fakturaflyt.pages.dev/", group: "earn", text: "Gets a Norwegian company ready for electronic invoices, at a fixed price." },
-  { id: "vimplement", name: "VImplement", url: "https://www.vimplement.no/", group: "earn", text: "The company site, for automation and reports." },
+  { id: "apify", name: "Apify tools", url: "https://apify.com/vimplement", group: "self", text: "Small paid tools for checking companies, documents and public data.", price: "Per result" },
+  { id: "csv-compare", name: "CSV Compare", url: "https://vimplement-csv-compare.pages.dev/", group: "self", text: "Finds the differences between two CSV or Excel files. Sold once, no subscription.", price: "NOK 799 or 1,999, once" },
+  { id: "tender-radar", name: "Nordic Tender Radar", url: "https://nordic-tender-radar.levitinvlad.workers.dev/", group: "self", text: "Finds public tenders in the Nordics and checks Norwegian companies.", price: "USD 29 a month or per lookup" },
+  { id: "global-data", name: "Company and health data, worldwide", url: "https://global-x402.vimplement.no/", group: "self", text: "Sanctions, company filings and medical trials, paid per lookup by other programs.", price: "Per lookup" },
+  { id: "nordic-data", name: "Tenders and company accounts, Nordics", url: "https://nordic-x402.vimplement.no/", group: "self", text: "EU tenders and Norwegian accounts, paid per lookup by other programs.", price: "Per lookup" },
+  { id: "ehf-kit", name: "E-invoice kit", url: "https://www.vimplement.no/ehf", group: "self", text: "A ready import file and guide for sending e-invoices. Sold once.", price: "NOK 790, once" },
+  { id: "partner-links", name: "Affiliate links", url: "https://vimplement-tools.pages.dev/compliance-audit/", group: "self", text: "Links to other companies on the free checks. A sign-up through a link pays a share." },
+  { id: "angle-lab", name: "Angle Lab", url: "https://specads.pages.dev/", group: "work", text: "Five short video ads for one product, delivered in 48 hours." },
+  { id: "fakturaflyt", name: "Fakturaflyt", url: "https://fakturaflyt.pages.dev/", group: "work", text: "Gets a Norwegian company ready for electronic invoices, at a fixed price." },
+  { id: "vimplement", name: "VImplement", url: "https://www.vimplement.no/", group: "work", text: "The company site, for automation and reports." },
   { id: "free-checks", name: "Free online checks", url: "https://vimplement-tools.pages.dev/", group: "demo", text: "22 free checks that lead to the paid tools." },
+  { id: "storewatch", name: "StoreWatch", url: "https://storewatch-app.pages.dev/", group: "demo", text: "Tells a shop when a competitor on Shopify changes a price or runs out of stock. Free to try, no payment yet." },
   { id: "bookingflyt", name: "Bookingflyt", url: "https://bookingflyt.pages.dev/", group: "demo", text: "Online booking for service companies." },
   { id: "styringsdata", name: "Styringsdata", url: "https://styringsdata.pages.dev/", group: "demo", text: "Management reports in Power BI." },
   { id: "vinvest", name: "VInvest", url: "https://vlinvest.pages.dev/", group: "demo", text: "Portfolio planning for Norwegian investors." },
@@ -82,6 +85,7 @@ async function checkOneProduct(product, fetchImpl, checkedAt, timeoutMs) {
     name: product.name,
     url: product.url,
     text: product.text,
+    ...(product.price ? { price: product.price } : {}),
     group: product.group,
     state,
     checked_at: checkedAt,
@@ -113,17 +117,44 @@ async function checkApify(fetchImpl, timeoutMs) {
   }
 }
 
+async function checkPartnerClicks(fetchImpl, timeoutMs) {
+  try {
+    return await withTimeout(async (signal) => {
+      const res = await fetchImpl(PARTNER_CLICKS_URL, {
+        method: "GET",
+        redirect: "follow",
+        signal,
+        headers: { "user-agent": PRODUCT_UA, accept: "application/json" },
+      });
+      if (!res || !res.ok) {
+        try { await res?.body?.cancel?.(); } catch { /* failed response */ }
+        return null;
+      }
+      const body = await res.json();
+      if (!body || typeof body !== "object" || body.ok !== true) return null;
+      const days = body.days;
+      const clicks = body.clicks;
+      if (typeof days !== "number" || !Number.isInteger(days) || days <= 0) return null;
+      if (typeof clicks !== "number" || !Number.isInteger(clicks) || clicks < 0) return null;
+      return { days, clicks };
+    }, timeoutMs);
+  } catch {
+    return null;
+  }
+}
+
 export async function checkProducts(products = PRODUCTS, fetchImpl = globalThis.fetch, now = Date.now(), opts = {}) {
   const list = Array.isArray(products) ? products : [];
   const timeoutMs = Number.isFinite(Number(opts.timeoutMs)) && Number(opts.timeoutMs) > 0
     ? Number(opts.timeoutMs) : PRODUCT_TIMEOUT_MS;
   const checkedAt = new Date(now).toISOString();
   const run = makePool(MAX_PARALLEL);
-  const [checked, apify] = await Promise.all([
+  const [checked, apify, partner_clicks] = await Promise.all([
     Promise.all(list.map((p) => run(() => checkOneProduct(p, fetchImpl, checkedAt, timeoutMs)))),
     run(() => checkApify(fetchImpl, timeoutMs)),
+    run(() => checkPartnerClicks(fetchImpl, timeoutMs)),
   ]);
-  return { products: checked, apify, checked_at: checkedAt };
+  return { products: checked, apify, partner_clicks, checked_at: checkedAt };
 }
 
 export function productsCacheTtlMs(result) {

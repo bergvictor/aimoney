@@ -21,6 +21,8 @@ const state = {
   opportunities: [], experiments: [], runs: [], meta: {},
   statusFilter: "", detail: null, reviewOnly: false, reviewList: [], zeroOnly: false,
   vettedNoExpOnly: false, vettedNoExpList: [],
+  showDroppedInAll: false,
+  openArchiveGroups: new Set(),
   health: {},
   apiFailures: [],
   token: storageGet("aimoney_admin") || "",
@@ -190,7 +192,79 @@ const meter = (v) => {
   return `<span class="meter"><b>${v}</b> <span>${"●".repeat(v)}${"○".repeat(10 - v)}</span></span>`;
 };
 
-const statusPill = (s) => `<span class="pill st-${esc(s)}">${esc(s)}</span>`;
+const STATUS_LABELS = Object.freeze({
+  idea: Object.freeze({
+    backlog: "Next",
+    researching: "Checking",
+    testing: "Trying now",
+    scaling: "Running",
+    paused: "On hold",
+    killed: "Dropped",
+  }),
+  experiment: Object.freeze({
+    planned: "Planned",
+    running: "Running",
+    won: "Worked",
+    lost: "Did not work",
+    paused: "On hold",
+  }),
+  job: Object.freeze({
+    new: "New",
+    applied: "Applied",
+    doing: "Working on it",
+    won: "Got it",
+    lost: "Not this time",
+    skipped: "Skipped",
+    expired: "Closed",
+  }),
+});
+
+function statusLabel(s, kind = "idea") {
+  const raw = String(s ?? "").trim();
+  if (!raw) return "";
+  const table = STATUS_LABELS[kind] || STATUS_LABELS.idea;
+  if (Object.prototype.hasOwnProperty.call(table, raw)) return table[raw];
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
+const statusPill = (s, kind = "idea") =>
+  `<span class="pill st-${esc(s)}">${esc(statusLabel(s, kind))}</span>`;
+
+function cleanReasonText(raw) {
+  let s = String(raw ?? "").replace(/\s+/g, " ").trim();
+  s = s.replace(/^(?:stopped|paused|dropped|on hold)\.\s*/i, "").trim();
+  if (!s) return "";
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function ideaReason(o, brief = null) {
+  const fromBrief = cleanReasonText((brief && brief.summary) ?? (o && o.brief_summary));
+  if (fromBrief) return fromBrief;
+  const fromOneLiner = cleanReasonText(o && o.one_liner);
+  if (fromOneLiner) return fromOneLiner;
+  return "No reason was written down.";
+}
+
+function formatNoteLine(line) {
+  const m = /^(\s*)\[(\d{4}-\d{2}-\d{2})\s+([^\s\]]+)\](?:\s*(.*))$/.exec(line);
+  if (!m) return line;
+  const [, , day, rawWord, tail] = m;
+  const key = rawWord.toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(STATUS_LABELS.idea, key)) return line;
+  const label = STATUS_LABELS.idea[key].toLowerCase();
+  const body = String(tail || "").trim().replace(/^(?:stopped|paused)\.\s*/i, "").trim();
+  return body ? `${day}, ${label}: ${body}` : `${day}, ${label}`;
+}
+
+function formatNotesForDisplay(notes) {
+  const raw = String(notes ?? "");
+  if (!raw.trim()) return "";
+  return raw.split(/\r?\n/).map(formatNoteLine).join("\n").trim();
+}
+
+const byNewestUpdated = (a, b) =>
+  String((b && b.updated_at) || "").localeCompare(String((a && a.updated_at) || "")) ||
+  (Number(b && b.id) - Number(a && a.id));
 
 /* ---- tabs (deep-linkable via ?tab=today|priority|experiments|research) ---- */
 // Start (data-tab="today") is the default: public plan, live sites and archive
@@ -413,28 +487,28 @@ const leadTitleHtml = (l) => {
 // Skip; work in progress gets Doing (once), Won or Lost. Won only marks the
 // lead: money is recorded when the payout lands, with its receipt.
 const LEAD_ACTIONS = {
-  new: [["applied", "Applied", ""], ["skipped", "Skip", " ghost"]],
-  applied: [["doing", "Doing", ""], ["won", "Won", ""], ["lost", "Lost", " ghost danger"]],
-  doing: [["won", "Won", ""], ["lost", "Lost", " ghost danger"]],
+  new: [["applied", statusLabel("applied", "job"), ""], ["skipped", "Skip", " ghost"]],
+  applied: [["doing", statusLabel("doing", "job"), ""], ["won", statusLabel("won", "job"), ""], ["lost", statusLabel("lost", "job"), " ghost"]],
+  doing: [["won", statusLabel("won", "job"), ""], ["lost", statusLabel("lost", "job"), " ghost"]],
 };
 const LEAD_MOVE_COPY = {
-  applied: ["Mark applied", "Marked applied"],
-  skipped: ["Skip it", "Skipped"],
-  doing: ["Mark doing", "Marked doing"],
-  won: ["Mark won", "Marked won. Record the money when the payout arrives, with its receipt."],
-  lost: ["Mark lost", "Marked lost"],
+  applied: [`Mark ${statusLabel("applied", "job").toLowerCase()}`, `Marked ${statusLabel("applied", "job").toLowerCase()}`],
+  skipped: ["Skip it", statusLabel("skipped", "job")],
+  doing: [`Mark as ${statusLabel("doing", "job").toLowerCase()}`, `Marked as ${statusLabel("doing", "job").toLowerCase()}`],
+  won: [`Mark as "${statusLabel("won", "job")}"`, `Marked as "${statusLabel("won", "job")}". Record the money when the payout arrives, with its receipt.`],
+  lost: [`Mark as "${statusLabel("lost", "job")}"`, `Marked as "${statusLabel("lost", "job")}"`],
 };
 
 const todayLeadHtml = (l, rank, today, review = false) => {
   const id = Number(l.id);
   let acts = (LEAD_ACTIONS[l.status] || []).filter(([status]) => !review || status === "skipped").map(([status, label, cls]) =>
-    `<button class="btn small${cls}" type="button" data-today-act="lead" data-id="${id}" data-status="${status}">${label}</button>`).join(" ");
+    `<button class="btn small${cls}" type="button" data-today-act="lead" data-id="${id}" data-status="${status}">${esc(label)}</button>`).join(" ");
   if (review && l.kind === "study" && (!l.eligibility || l.eligibility.status === "unknown")) acts = `<button class="btn small" type="button" data-today-act="eligibility" data-id="${id}">Review eligibility</button> ` + acts;
   const lastNote = String(l.notes || "").split("\n").map((s) => s.trim()).filter((s) => s && !/^\[eligibility:/.test(s)).pop() || "";
   const dates = leadDatesHtml(l, today);
   return `
     <li class="lead" data-lead-id="${id}">
-      <div class="lead-title">${rank ? `<span class="rank">${rank}</span> ` : ""}${leadTitleHtml(l)}${l.status === "new" ? "" : ` ${statusPill(l.status)}`}</div>
+      <div class="lead-title">${rank ? `<span class="rank">${rank}</span> ` : ""}${leadTitleHtml(l)}${l.status === "new" ? "" : ` ${statusPill(l.status, "job")}`}</div>
       <div class="lead-meta muted">${esc(l.source)} · ${esc(l.kind)} · ${leadPayHtml(l)}</div>
       <div class="lead-meta muted">${leadRateHtml(l)} · score <b class="mono">${esc(l.score)}</b> · ${leadFitHtml(l)}${dates ? ` · ${dates}` : ""}</div>
       ${l.eligibility ? `<div class="lead-meta muted">${esc(l.eligibility.reason)}</div>` : ""}
@@ -498,10 +572,10 @@ const leadCanRecommend = (l, today) => l.eligibility ? l.eligibility.status === 
 function todayLeadsHtml(t, today) {
   const leads = (Array.isArray(t.leads) ? t.leads : []).filter((l) => leadCanRecommend(l, today));
   const counts = t.lead_counts && typeof t.lead_counts === "object" ? t.lead_counts : {};
-  const countLine = ["new", "applied", "doing"].filter((s) => Number(counts[s]) > 0).map((s) => `${Number(counts[s])} ${s}`).join(" · ");
+  const countLine = ["new", "applied", "doing"].filter((s) => Number(counts[s]) > 0).map((s) => `${Number(counts[s])} ${statusLabel(s, "job").toLowerCase()}`).join(" · ");
   return `
     <section class="today-block" aria-labelledby="today-leads-h">
-      <div class="today-head"><h2 id="today-leads-h">Open paid work</h2>${countLine ? `<span class="muted mono">${countLine}</span>` : ""}</div>
+      <div class="today-head"><h2 id="today-leads-h">Open paid work</h2>${countLine ? `<span class="muted mono">${esc(countLine)}</span>` : ""}</div>
       <p class="muted today-lede">Best first. The score is the pay per hour times how well the work fits. Unclear pay counts half.</p>
       ${leads.length
         ? `<ul class="lead-list">${leads.map((l, i) => todayLeadHtml(l, i + 1, today)).join("")}</ul>` +
@@ -526,7 +600,7 @@ function todayProgressHtml(t, today) {
     <section class="today-block" aria-labelledby="today-progress-h">
       <div class="today-head"><h2 id="today-progress-h">In progress</h2></div>
       ${rows.length
-        ? `<p class="muted today-lede">Won only marks the lead. Record the money when the payout arrives, with its receipt.</p>` +
+        ? `<p class="muted today-lede">${esc(statusLabel("won", "job"))} only marks the lead. Record the money when the payout arrives, with its receipt.</p>` +
           `<ul class="lead-list">${rows.map((l) => todayLeadHtml(l, 0, today)).join("")}</ul>`
         : `<p class="muted">Nothing applied for or in progress yet.</p>`}
     </section>`;
@@ -538,17 +612,17 @@ const todaySignInHtml = (refused) =>
     : "Your money and open jobs are private.")}</span>` +
   `<button class="btn small ghost" type="button" data-today-act="admin">Sign in</button></div>`;
 
-function todayFirstPlanHtml() {
-  const head = `<div class="today-head"><h2 id="today-first-h">Do this first</h2></div>`;
+function todayNeedsYourTimeHtml() {
+  const head = `<div class="today-head"><h2 id="today-time-h">Needs your time</h2></div>`;
   if (!state.opportunitiesLoaded) {
-    return `<section class="today-block" aria-labelledby="today-first-h">${head}<p class="muted">Loading the plan...</p></section>`;
+    return `<section class="today-block" aria-labelledby="today-time-h">${head}<p class="muted">Loading the plan...</p></section>`;
   }
   const top = topOpportunity(state.opportunities);
   if (!top) {
     const msg = (state.apiFailures || []).includes("/api/opportunities")
       ? "Could not load the plan right now."
       : "No active plan right now.";
-    return `<section class="today-block" aria-labelledby="today-first-h">${head}<p class="muted">${esc(msg)}</p></section>`;
+    return `<section class="today-block" aria-labelledby="today-time-h">${head}<p class="muted">${esc(msg)}</p></section>`;
   }
   const fullBrief = state.topBrief && Number(state.topBrief.id) === Number(top.id) ? state.topBrief.brief : null;
   const range = monthlyRangeText(top.est_monthly_low, top.est_monthly_high);
@@ -563,112 +637,139 @@ function todayFirstPlanHtml() {
   const summary = String((fullBrief && fullBrief.summary) || top.brief_summary || "").trim();
   const risks = String((fullBrief && fullBrief.risks) || "").trim();
   const sources = fullBrief ? planSourcesList(fullBrief.sources_json) : [];
-  return `
-    <section class="today-block" aria-labelledby="today-first-h">
-      ${head}
-      <h3 class="plan-title">${esc(top.title)}</h3>
-      ${top.one_liner ? `<p class="plan-one-liner muted">${linkifyText(top.one_liner)}</p>` : ""}
-      ${facts.length ? `<ul class="plan-facts muted">${facts.join("")}</ul>` : ""}
-      ${steps.length ? `<ol class="plan-steps">${steps.map((s) => `<li>${linkifyText(s)}</li>`).join("")}</ol>` : ""}
-      ${summary ? `<h3>Why this one</h3><p class="plan-prose">${linkifyText(summary)}</p>` : ""}
-      ${risks ? `<h3>Know this</h3><p class="plan-prose">${linkifyText(risks)}</p>` : ""}
-      ${sources.length ? `<h3>Sources</h3><ul class="plan-sources">${sources.map((s) => `<li>${s}</li>`).join("")}</ul>` : ""}
-      <p class="plan-actions"><button class="btn small" type="button" data-today-act="line" data-id="${Number(top.id)}">Open the full plan</button></p>
-    </section>`;
-}
-
-function todayNextIdeasHtml() {
-  const top = topOpportunity(state.opportunities);
-  if (!top) return "";
   const next = (state.opportunities || [])
-    .filter((o) => o && o.status !== "killed" && o.status !== "paused" && Number(o.id) !== Number(top.id))
+    .filter((o) => isActionableIdea(o) && Number(o.id) !== Number(top.id))
     .sort((a, b) => (b.score || 0) - (a.score || 0))
     .slice(0, 6);
-  if (!next.length) return "";
-  return `
-    <section class="today-block" aria-labelledby="today-next-h">
-      <div class="today-head"><h2 id="today-next-h">Then, in this order</h2></div>
+  const nextHtml = next.length ? `
+      <h3 class="today-subhead">Then, in this order</h3>
       <ol class="line-list next-list">${next.map((o) => {
-        const range = monthlyRangeText(o.est_monthly_low, o.est_monthly_high);
+        const nextRange = monthlyRangeText(o.est_monthly_low, o.est_monthly_high);
         const step = parseStepsList(o.brief_first_steps)[0] || "";
         return `<li>
-          <div class="next-head"><button class="link-btn" type="button" data-today-act="line" data-id="${Number(o.id)}">${esc(o.title)}</button>${range ? ` <span class="muted mono">${esc(range)}</span>` : ""}</div>
+          <div class="next-head"><button class="link-btn" type="button" data-today-act="line" data-id="${Number(o.id)}">${esc(o.title)}</button>${nextRange ? ` <span class="muted mono">${esc(nextRange)}</span>` : ""}</div>
           ${o.one_liner ? `<div class="muted">${linkifyText(o.one_liner)}</div>` : ""}
           ${step ? `<div class="muted">First step: ${linkifyText(step)}</div>` : ""}
         </li>`;
-      }).join("")}</ol>
+      }).join("")}</ol>` : "";
+  return `
+    <section class="today-block" aria-labelledby="today-time-h">
+      ${head}
+      <h3 class="today-subhead">Do this first</h3>
+      <h4 class="plan-title">${esc(top.title)}</h4>
+      ${top.one_liner ? `<p class="plan-one-liner muted">${linkifyText(top.one_liner)}</p>` : ""}
+      ${facts.length ? `<ul class="plan-facts muted">${facts.join("")}</ul>` : ""}
+      ${steps.length ? `<ol class="plan-steps">${steps.map((s) => `<li>${linkifyText(s)}</li>`).join("")}</ol>` : ""}
+      ${summary ? `<h4 class="plan-label">Why this one</h4><p class="plan-prose">${linkifyText(summary)}</p>` : ""}
+      ${risks ? `<h4 class="plan-label">Know this</h4><p class="plan-prose">${linkifyText(risks)}</p>` : ""}
+      ${sources.length ? `<h4 class="plan-label">Sources</h4><ul class="plan-sources">${sources.map((s) => `<li>${s}</li>`).join("")}</ul>` : ""}
+      <p class="plan-actions"><button class="btn small" type="button" data-today-act="line" data-id="${Number(top.id)}">Open the full plan</button></p>
+      ${nextHtml}
     </section>`;
 }
 
 const PRODUCT_STATE_LABEL = {
   up: ["Up", "st-scaling"],
-  down: ["Not answering", "st-killed"],
+  down: ["Not answering", "st-error"],
   unknown: ["Not checked", "st-paused"],
 };
-function todayProductItemHtml(p, apify) {
+function partnerClicksText(info) {
+  if (!info || typeof info !== "object") return "";
+  const clicks = info.clicks;
+  const days = info.days;
+  if (typeof clicks !== "number" || !Number.isInteger(clicks) || clicks < 0) return "";
+  if (typeof days !== "number" || !Number.isInteger(days) || days <= 0) return "";
+  const unit = days === 1 ? "day" : "days";
+  if (clicks === 0) return `No clicks in ${days} ${unit}`;
+  if (clicks === 1) return `1 click in ${days} ${unit}`;
+  return `${clicks} clicks in ${days} ${unit}`;
+}
+function todayProductItemHtml(p, apify, partnerClicks) {
   const href = safeUrl(p && p.url);
   const name = href
     ? `<a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(p.name)}</a>`
     : esc(p && p.name);
   const [label, cls] = PRODUCT_STATE_LABEL[p && p.state] || PRODUCT_STATE_LABEL.unknown;
+  const price = typeof (p && p.price) === "string" ? p.price.trim() : "";
   const hasApify = p && p.id === "apify" && apify && typeof apify.tools === "number" && Number.isFinite(apify.tools)
     && typeof apify.tools_used_30d === "number" && Number.isFinite(apify.tools_used_30d);
+  const apifyText = hasApify ? `${Number(apify.tools)} tools, ${Number(apify.tools_used_30d)} of them used in the last 30 days` : "";
+  const clicksText = p && p.id === "partner-links" ? partnerClicksText(partnerClicks) : "";
+  const meta = [price, apifyText, clicksText].filter(Boolean);
   return `<li>
     <div class="product-row"><b>${name}</b> <span class="pill ${cls}">${label}</span></div>
     ${p && p.text ? `<div class="muted">${esc(p.text)}</div>` : ""}
-    ${hasApify ? `<div class="muted">${Number(apify.tools)} tools, ${Number(apify.tools_used_30d)} of them used in the last 30 days</div>` : ""}
+    ${meta.length ? `<div class="muted product-meta">${esc(meta.join(" · "))}</div>` : ""}
   </li>`;
 }
-function todayProductsHtml() {
-  const head = `<div class="today-head"><h2 id="today-products-h">What is online</h2></div>`;
+function todaySelfProductsHtml() {
+  const head = `<div class="today-head"><h2 id="today-self-h">Runs by itself</h2></div>` +
+    `<p class="muted today-lede">Online now, with no work from you. They earn only when someone finds them.</p>`;
   if (!state.productsLoaded) {
-    return `<section class="today-block" aria-labelledby="today-products-h">${head}<p class="muted">Checking the sites...</p></section>`;
+    return `<section class="today-block" aria-labelledby="today-self-h">${head}<p class="muted">Checking the sites...</p></section>`;
   }
   if (state.productsError || !state.products) {
-    return `<section class="today-block" aria-labelledby="today-products-h">${head}<p class="muted">Could not check the sites right now.</p></section>`;
+    return `<section class="today-block" aria-labelledby="today-self-h">${head}<p class="muted">Could not check the sites right now.</p></section>`;
   }
   const list = Array.isArray(state.products.products) ? state.products.products : [];
-  const earn = list.filter((p) => p && p.group === "earn");
-  const demos = list.filter((p) => p && p.group === "demo");
+  const self = list.filter((p) => p && p.group === "self");
   const apify = state.products.apify;
+  const partnerClicks = state.products.partner_clicks;
   const checked = checkedAgoText(state.products.checked_at);
   return `
-    <section class="today-block" aria-labelledby="today-products-h">
+    <section class="today-block" aria-labelledby="today-self-h">
       ${head}
-      ${earn.length ? `<h3>Can earn money</h3><ul class="line-list product-list">${earn.map((p) => todayProductItemHtml(p, apify)).join("")}</ul>` : ""}
-      ${demos.length ? `<h3>Demos</h3><ul class="line-list product-list">${demos.map((p) => todayProductItemHtml(p, apify)).join("")}</ul>` : ""}
+      ${self.length ? `<ul class="line-list product-list">${self.map((p) => todayProductItemHtml(p, apify, partnerClicks)).join("")}</ul>` : `<p class="muted">Nothing listed here right now.</p>`}
       ${checked ? `<p class="muted product-checked">${esc(checked)}</p>` : ""}
+    </section>`;
+}
+function todayOtherProductsHtml() {
+  if (!state.productsLoaded || state.productsError || !state.products) return "";
+  const list = Array.isArray(state.products.products) ? state.products.products : [];
+  const work = list.filter((p) => p && p.group === "work");
+  const demos = list.filter((p) => p && p.group === "demo");
+  if (!work.length && !demos.length) return "";
+  const apify = state.products.apify;
+  const partnerClicks = state.products.partner_clicks;
+  return `
+    <section class="today-block" aria-labelledby="today-other-products-h">
+      <div class="today-head"><h2 id="today-other-products-h">What is online besides</h2></div>
+      ${work.length ? `<h3>Paid work, one order at a time</h3><ul class="line-list product-list">${work.map((p) => todayProductItemHtml(p, apify, partnerClicks)).join("")}</ul>` : ""}
+      ${demos.length ? `<h3>Demos</h3><ul class="line-list product-list">${demos.map((p) => todayProductItemHtml(p, apify, partnerClicks)).join("")}</ul>` : ""}
     </section>`;
 }
 
 function todayArchiveItemHtml(o) {
-  const reason = String(o.brief_summary || "").trim() || String(o.one_liner || "").trim();
+  const reason = ideaReason(o);
   return `<li>
     <button class="link-btn" type="button" data-today-act="line" data-id="${Number(o.id)}">${esc(o.title)}</button>
-    ${reason ? `<div class="muted">${linkifyText(reason)}</div>` : ""}
+    <div class="muted">${linkifyText(reason)}</div>
   </li>`;
 }
-function todayArchiveGroupHtml(status, heading, id, openGroups) {
+function todayArchiveGroupHtml(status, id) {
   const items = (state.opportunities || [])
     .filter((o) => o && o.status === status)
-    .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+    .sort(byNewestUpdated);
   if (!items.length) return "";
-  const head = items.slice(0, 5);
-  const rest = items.slice(5);
-  const isOpen = openGroups && openGroups.has(status);
+  const isOpen = state.openArchiveGroups.has(status);
+  const heading = `${statusLabel(status, "idea")} (${items.length})`;
+  const listId = `${id}-list`;
   return `
     <section class="today-block" aria-labelledby="${id}">
-      <div class="today-head"><h2 id="${id}">${heading}</h2></div>
-      <ul class="line-list">${head.map(todayArchiveItemHtml).join("")}</ul>
-      ${rest.length ? `<details class="archive-more" data-archive-group="${status}"${isOpen ? " open" : ""}>
-        <summary class="archive-toggle">Show all ${items.length}</summary>
-        <ul class="line-list">${rest.map(todayArchiveItemHtml).join("")}</ul>
-      </details>` : ""}
+      <div class="today-head">
+        <h2 id="${id}">
+          <button class="archive-head-btn" type="button" data-today-act="archive-toggle" data-group="${esc(status)}" aria-expanded="${isOpen ? "true" : "false"}" aria-controls="${listId}">
+            <span class="archive-chevron" aria-hidden="true">▸</span>
+            <span>${esc(heading)}</span>
+          </button>
+        </h2>
+      </div>
+      ${isOpen ? `<ul id="${listId}" class="line-list">${items.map(todayArchiveItemHtml).join("")}</ul>` : `<ul id="${listId}" class="line-list hidden"></ul>`}
     </section>`;
 }
-function todayArchiveHtml(openGroups) {
-  return todayArchiveGroupHtml("paused", "On hold", "today-paused-h", openGroups) +
-    todayArchiveGroupHtml("killed", "Tried and stopped", "today-killed-h", openGroups);
+function todayArchiveHtml() {
+  return todayArchiveGroupHtml("paused", "today-paused-h") +
+    todayArchiveGroupHtml("killed", "today-killed-h");
 }
 
 function todayCollectorHtml(t) {
@@ -707,7 +808,7 @@ function todayCollectorHtml(t) {
     </section>`;
 }
 
-const TODAY_SLOTS = ["private-top", "public-plan", "public-products", "public-archive", "private-bottom"];
+const TODAY_SLOTS = ["private-top", "public-self", "public-plan", "public-other", "public-archive", "private-bottom"];
 function ensureTodaySlots() {
   const root = $("#today-root");
   if (!root) return null;
@@ -729,13 +830,13 @@ function ensureTodaySlots() {
   return slots;
 }
 
-function openDetailsKeys(el) {
-  const open = new Set();
-  if (!el || typeof el.querySelectorAll !== "function") return open;
-  for (const d of el.querySelectorAll("details[data-archive-group]")) {
-    if (d && d.open && d.dataset && d.dataset.archiveGroup) open.add(d.dataset.archiveGroup);
-  }
-  return open;
+function toggleArchiveGroup(group) {
+  if (!group) return;
+  if (state.openArchiveGroups.has(group)) state.openArchiveGroups.delete(group);
+  else state.openArchiveGroups.add(group);
+  renderTodayArchive();
+  const next = $(`#today-root button[data-today-act="archive-toggle"][data-group="${group}"]`);
+  if (next && typeof next.focus === "function") next.focus();
 }
 
 function renderTodayPrivate() {
@@ -772,20 +873,21 @@ function renderTodayPrivate() {
 function renderTodayPlan() {
   const slots = ensureTodaySlots();
   if (!slots) return;
-  slots["public-plan"].innerHTML = todayFirstPlanHtml() + todayNextIdeasHtml();
+  slots["public-plan"].innerHTML = todayNeedsYourTimeHtml();
 }
 
 function renderTodayProducts() {
   const slots = ensureTodaySlots();
   if (!slots) return;
-  slots["public-products"].innerHTML = todayProductsHtml();
+  slots["public-self"].innerHTML = todaySelfProductsHtml();
+  slots["public-other"].innerHTML = todayOtherProductsHtml();
 }
 
 function renderTodayArchive() {
   const slots = ensureTodaySlots();
   if (!slots) return;
   const slot = slots["public-archive"];
-  const next = todayArchiveHtml(openDetailsKeys(slot));
+  const next = todayArchiveHtml();
   if (slot.innerHTML !== next) slot.innerHTML = next;
 }
 
@@ -1101,6 +1203,7 @@ if (todayRoot) todayRoot.addEventListener("click", (ev) => {
   else if (act === "line") openDrawer(Number(b.dataset.id));
   else if (act === "eligibility") openStudyEligibility(Number(b.dataset.id));
   else if (act === "lead") openLeadMove(Number(b.dataset.id), b.dataset.status, b);
+  else if (act === "archive-toggle") toggleArchiveGroup(b.dataset.group);
 });
 
 /* ---- zero-spend starter: hero strip + $0 filter (read-only) ---- */
@@ -1109,8 +1212,11 @@ if (todayRoot) todayRoot.addEventListener("click", (ev) => {
 const isZeroSpend = (o) =>
   /^\s*(\$0|0\b|free\b|none\b)/i.test(String((o && o.capital_needed) || ""));
 
+const isActionableIdea = (o) =>
+  Boolean(o) && o.status !== "killed" && o.status !== "paused" && o.status !== "scaling";
+
 const topOpportunity = (opps) =>
-  (opps || []).filter((o) => o.status !== "killed" && o.status !== "paused").sort((a, b) => (b.score || 0) - (a.score || 0))[0] || null;
+  (opps || []).filter(isActionableIdea).sort((a, b) => (b.score || 0) - (a.score || 0))[0] || null;
 
 const firstStepsFirstLine = (brief) =>
   String((brief && brief.first_steps) || "").split("\n").map((s) => s.trim()).filter(Boolean)[0] || "";
@@ -1154,7 +1260,7 @@ function paintStartHere(el, top, staleMark) {
     ` · <span>Capital: ${esc(top.capital_needed || "—")}</span>` +
     ` · <span>Next: ${esc(nextAction)}</span></p>` +
     `<p style="margin:0"><button id="start-here-open" class="btn small" type="button">Open in drawer</button>` +
-    (needsReview ? ` <button id="start-here-vet" class="btn small" type="button">Vet</button> <button id="start-here-kill" class="btn small ghost danger" type="button">Kill</button>` : "") +
+    (needsReview ? ` <button id="start-here-vet" class="btn small" type="button">Vet</button> <button id="start-here-kill" class="btn small ghost" type="button">Drop</button>` : "") +
     `</p>` +
     `</div>`;
   $("#start-here-open").addEventListener("click", () => openDrawer(top.id));
@@ -1166,16 +1272,39 @@ function paintStartHere(el, top, staleMark) {
 
 /* ---- priority list ---- */
 function renderLedger() {
+  updateStatusChips();
   renderStartHere();
   if (state.reviewOnly) return renderReview();
   if (state.vettedNoExpOnly) return renderVettedNoExp();
-  const rows = state.opportunities.filter((o) =>
-    (!state.statusFilter || o.status === state.statusFilter) && (!state.zeroOnly || isZeroSpend(o)));
+  const zeroMatch = (o) => !state.zeroOnly || isZeroSpend(o);
   const max = Math.max(1, ...state.opportunities.map((o) => o.score || 0));
-  $("#ledger-body").innerHTML = rows.length ? rows.map((o, i) => ledgerRowHtml(o, i, max)).join("")
-    : (state.apiFailures.includes("/api/opportunities")
-      ? `<tr><td colspan="10" class="muted">Could not load the priority list — see the banner above and retry.</td></tr>`
-      : `<tr><td colspan="10" class="muted">Nothing here. The next agent run may add some — or add one yourself.</td></tr>`);
+  if (!state.statusFilter) {
+    const active = state.opportunities.filter((o) => o && o.status !== "killed" && zeroMatch(o));
+    const dropped = state.opportunities.filter((o) => o && o.status === "killed" && zeroMatch(o)).sort(byNewestUpdated);
+    if (!active.length && !dropped.length) {
+      $("#ledger-body").innerHTML = state.apiFailures.includes("/api/opportunities")
+        ? `<tr><td colspan="10" class="muted">Could not load the priority list — see the banner above and retry.</td></tr>`
+        : `<tr><td colspan="10" class="muted">Nothing here. The next run may add some, or add one yourself.</td></tr>`;
+    } else {
+      const activeHtml = active.map((o, i) => ledgerRowHtml(o, i, max)).join("");
+      const droppedCount = dropped.length;
+      const droppedNoun = droppedCount === 1 ? "idea" : "ideas";
+      const toggleHtml = droppedCount
+        ? `<tr class="dropped-toggle-row"><td colspan="10"><div class="dropped-toggle-bar"><span class="muted">${droppedCount} dropped ${droppedNoun}. Most were news or other people's projects, not offers.</span> <button id="ledger-dropped-toggle" class="btn small ghost" type="button" aria-expanded="${state.showDroppedInAll ? "true" : "false"}">${state.showDroppedInAll ? "Hide them" : "Show them"}</button></div></td></tr>`
+        : "";
+      const droppedHtml = droppedCount && state.showDroppedInAll
+        ? dropped.map((o, i) => ledgerRowHtml(o, i, max, " row-dropped")).join("")
+        : "";
+      $("#ledger-body").innerHTML = activeHtml + toggleHtml + droppedHtml;
+    }
+  } else {
+    let rows = state.opportunities.filter((o) => o && o.status === state.statusFilter && zeroMatch(o));
+    if (state.statusFilter === "killed") rows = rows.slice().sort(byNewestUpdated);
+    $("#ledger-body").innerHTML = rows.length ? rows.map((o, i) => ledgerRowHtml(o, i, max)).join("")
+      : (state.apiFailures.includes("/api/opportunities")
+        ? `<tr><td colspan="10" class="muted">Could not load the priority list — see the banner above and retry.</td></tr>`
+        : `<tr><td colspan="10" class="muted">Nothing here. The next run may add some, or add one yourself.</td></tr>`);
+  }
   document.querySelectorAll("#ledger-body tr.row").forEach((tr) => {
     tr.addEventListener("click", () => openDrawer(Number(tr.dataset.id)));
   });
@@ -1184,12 +1313,12 @@ function renderLedger() {
 // Plain ledger row (shared by the full list above and the vetted-no-experiment
 // filter below): one template, so the filtered rows read identical to the same
 // rows unfiltered — same cells, same badges, same drawer click.
-const ledgerRowHtml = (o, i, max) => `
-    <tr class="row" data-id="${o.id}">
+const ledgerRowHtml = (o, i, max, extraClass = "") => `
+    <tr class="row${extraClass}" data-id="${o.id}">
       <td class="num rank">${i + 1}</td>
       <td><div class="opp-title">${esc(o.title)} <span class="cat muted">· ${esc(o.category)}</span></div>
-        <div class="opp-sub">${esc(o.one_liner || "")}</div>${testingBadge(o)}${testingIdleBadge(o)}</td>
-      <td>${statusPill(o.status)}</td>
+        <div class="opp-sub">${esc((o.status === "paused" || o.status === "killed") ? ideaReason(o) : (o.one_liner || ""))}</div>${testingBadge(o)}${testingIdleBadge(o)}</td>
+      <td>${statusPill(o.status, "idea")}</td>
       <td class="score-cell"><span class="score-num">${esc(o.score)}</span>${noBriefBadge(o)}
         <div class="score-bar"><i style="width:${Math.round(100 * (o.score || 0) / max)}%"></i></div></td>
       <td class="meter-col">${meter(o.value)}</td><td class="meter-col">${meter(o.effort)}</td>
@@ -1258,18 +1387,18 @@ function renderReview() {
   const rows = state.reviewList.filter((o) => !state.zeroOnly || isZeroSpend(o));
   const max = Math.max(1, ...rows.map((o) => o.score || 0));
   $("#ledger-body").innerHTML = rows.length ? rows.map((o, i) => `
-    <tr class="row" data-id="${o.id}" tabindex="0" data-review-row="${o.id}" title="V vets this row · K opens the post-mortem">
+    <tr class="row" data-id="${o.id}" tabindex="0" data-review-row="${o.id}" title="V vets this row · K asks why to drop it">
       <td class="num rank">${i + 1}</td>
       <td><div class="opp-title">${esc(o.title)} <span class="cat muted">· ${esc(o.category)}</span></div>
-        <div class="opp-sub">${esc(o.one_liner || "")}</div>
+        <div class="opp-sub">${esc((o.status === "paused" || o.status === "killed") ? ideaReason(o) : (o.one_liner || ""))}</div>
         ${reviewDecisionLine(o)}
         ${reviewBriefLine(o)}
         <div class="review-actions">
           <button class="btn small" data-vet="${o.id}" type="button">Vet</button>
           <button class="btn small" data-vet-starter="${o.id}" type="button">Vet &amp; log starter</button>
-          <button class="btn small ghost danger" data-kill="${o.id}" type="button">Kill</button>
+          <button class="btn small ghost" data-kill="${o.id}" type="button">Drop</button>
         </div></td>
-      <td>${statusPill(o.status)}</td>
+      <td>${statusPill(o.status, "idea")}</td>
       <td class="score-cell"><span class="score-num">${esc(o.score)}</span>${noBriefBadge(o)}
         <div class="score-bar"><i style="width:${Math.round(100 * (o.score || 0) / max)}%"></i></div></td>
       <td class="meter-col">${meter(o.value)}</td><td class="meter-col">${meter(o.effort)}</td>
@@ -1279,7 +1408,7 @@ function renderReview() {
     </tr>`).join("")
     : (state.apiFailures.includes("/api/opportunities")
       ? `<tr><td colspan="10" class="muted">Could not load the review queue — see the banner above and retry.</td></tr>`
-      : `<tr><td colspan="10" class="muted">Review queue empty — every agent proposal has been vetted or killed.</td></tr>`);
+      : `<tr><td colspan="10" class="muted">Review queue empty. Every proposal has been vetted or dropped.</td></tr>`);
   document.querySelectorAll("#ledger-body tr.row").forEach((tr) => {
     tr.addEventListener("click", () => openDrawer(Number(tr.dataset.id)));
   });
@@ -1406,8 +1535,8 @@ function inlinePostMortem(container, { label, placeholder, confirmText, onSubmit
   const input = document.createElement("input");
   input.type = "text";
   input.dataset.pmInput = "1";
-  input.placeholder = placeholder || label || "One-line post-mortem";
-  input.setAttribute("aria-label", label || "One-line post-mortem");
+  input.placeholder = placeholder || label || "Short reason";
+  input.setAttribute("aria-label", label || "Short reason");
   input.maxLength = 200;
   const ok = document.createElement("button");
   ok.type = "button";
@@ -1471,8 +1600,8 @@ function inlineWinClose(container, { label, placeholder, confirmText, onSubmit, 
   const input = document.createElement("input");
   input.type = "text";
   input.dataset.pmInput = "1";
-  input.placeholder = placeholder || label || "One-line post-mortem";
-  input.setAttribute("aria-label", label || "One-line post-mortem");
+  input.placeholder = placeholder || label || "Short reason";
+  input.setAttribute("aria-label", label || "Short reason");
   input.maxLength = 200;
   const ok = document.createElement("button");
   ok.type = "button";
@@ -1647,7 +1776,7 @@ async function vetOpportunityInner(id, row = null) {
       method: "PATCH", headers: { "content-type": "application/json" },
       body: JSON.stringify({ notes }),
     });
-    toast("Vetted — log the experiment or move to testing", { label: "Log experiment", onClick: () => openExperimentModal(null, id) });
+    toast(`Vetted. Log the experiment or move to ${statusLabel("testing", "idea")}.`, { label: "Log experiment", onClick: () => openExperimentModal(null, id) });
     await refreshTargets({ experiments: false, runs: false });
     await refreshReview();
     if (state.reviewOnly) renderLedger();
@@ -1777,7 +1906,7 @@ async function vetAndLogStarterInner(id, row = null) {
       method: "PATCH", headers: { "content-type": "application/json" },
       body: JSON.stringify({ status: "testing" }),
     });
-    toast("Vetted — starter logged, moved to testing", { label: "Start", onClick: () => startExperiment(created.id) });
+    toast(`Vetted. Starter logged, moved to ${statusLabel("testing", "idea")}.`, { label: "Start", onClick: () => startExperiment(created.id) });
     await refreshTargets({ runs: false });
     await refreshReview();
     if (state.reviewOnly) renderLedger();
@@ -1786,7 +1915,7 @@ async function vetAndLogStarterInner(id, row = null) {
 }
 
 async function killOpportunity(id, anchorEl) {
-  const row = await fetchDetailForWrite(id, "Kill");
+  const row = await fetchDetailForWrite(id, "Drop");
   if (!row) return;
   return killOpportunityInner(id, anchorEl, row);
 }
@@ -1798,7 +1927,7 @@ async function killOpportunityInner(id, anchorEl, row = null) {
   // (cancel handled by inline row: empty still cancels, row untouched)
   const o = row || findListRow(id);
   if (!o) return;
-  if (notesUnknown(o)) { toast("Kill failed: the notes did not load, so nothing was written. Try again."); return; }
+  if (notesUnknown(o)) { toast("Drop failed: the notes did not load, so nothing was written. Try again."); return; }
   const day = new Date().toISOString().slice(0, 10);
   const notes = `${cleanUnreviewed(o.notes)}\n[${day} killed] ${pm.trim()}`.trim().slice(-8000);
   const orderBefore = state.reviewList.map((x) => x.id);
@@ -1807,15 +1936,15 @@ async function killOpportunityInner(id, anchorEl, row = null) {
       method: "PATCH", headers: { "content-type": "application/json" },
       body: JSON.stringify({ status: "killed", notes }),
     });
-    toast("Killed with post-mortem");
+    toast("Dropped. The reason is saved.");
     await refreshTargets({ experiments: false, runs: false });
     await refreshReview();
     if (state.reviewOnly) renderLedger();
     advanceReviewFocus(id, orderBefore);
     if (state.detail) openDrawer(state.detail.opportunity.id);
-  } catch (e) { toast(`Kill failed: ${e.message}`); }
+  } catch (e) { toast(`Drop failed: ${e.message}`); }
   };
-  inlinePostMortem(killContainer, { label: "One-line post-mortem (required to kill):", placeholder: "One-line post-mortem (required to kill):", confirmText: "Kill", onSubmit: (pm) => doKill(pm), cancelToast: "Kill cancelled — post-mortem required." });
+  inlinePostMortem(killContainer, { label: "Why drop it?", placeholder: "Why drop it?", confirmText: "Drop", onSubmit: (pm) => doKill(pm), cancelToast: "Drop cancelled. Write a short reason first." });
 }
 
 /* ---- review triage mode: V/K + auto-advance (one human verdict per keypress) ---- */
@@ -1909,6 +2038,39 @@ document.querySelectorAll(".filters .chip").forEach((chip) => {
   });
 });
 
+function updateStatusChips() {
+  const chips = document.querySelectorAll(".filters .chip[data-status]");
+  const loaded = state.opportunitiesLoaded && !(state.apiFailures || []).includes("/api/opportunities");
+  const opps = state.opportunities || [];
+  chips.forEach((chip) => {
+    const st = chip.dataset.status;
+    const label = st === "" ? "All" : statusLabel(st, "idea");
+    const chosen = !state.reviewOnly && !state.vettedNoExpOnly && state.statusFilter === st;
+    chip.setAttribute("aria-pressed", chosen ? "true" : "false");
+    if (!loaded) {
+      chip.textContent = label;
+      chip.classList.remove("hidden");
+      return;
+    }
+    const count = st === ""
+      ? opps.filter((o) => o && o.status !== "killed").length
+      : opps.filter((o) => o && o.status === st).length;
+    chip.textContent = `${label} ${count}`;
+    chip.classList.toggle("hidden", st !== "" && count === 0 && !chosen);
+  });
+}
+
+const ledgerBodyEl = $("#ledger-body");
+if (ledgerBodyEl) ledgerBodyEl.addEventListener("click", (ev) => {
+  const toggle = ev.target && ev.target.closest ? ev.target.closest("#ledger-dropped-toggle") : null;
+  if (!toggle) return;
+  ev.stopPropagation();
+  state.showDroppedInAll = !state.showDroppedInAll;
+  renderLedger();
+  const next = $("#ledger-dropped-toggle");
+  if (next && typeof next.focus === "function") next.focus();
+});
+
 // Filter switch behind the week-line button and the notice Clear button
 // (audit 2026-09-26-round2 Task 3): opening fetches the server-side list and
 // jumps to the Priority tab (the filter owns the view, so review/status
@@ -1936,12 +2098,12 @@ async function setVettedNoExpFilter(on) {
 }
 
 /* ---- experiments board ---- */
-const EXP_COLS = [["running", "Running"], ["planned", "Planned"], ["won", "Won"], ["lost", "Lost"], ["paused", "Paused"]];
+const EXP_COLS = ["running", "planned", "won", "lost", "paused"].map((s) => [s, statusLabel(s, "experiment")]);
 
 // Stale-first age chip for open experiments (days_in_status from the API).
 const ageChip = (e) =>
   (e.status === "planned" || e.status === "running") && Number.isFinite(e.days_in_status)
-    ? ` <span class="age-chip" title="Days in ${esc(e.status)}">${e.days_in_status}d</span>` : "";
+    ? ` <span class="age-chip" title="Days in ${esc(statusLabel(e.status, "experiment"))}">${e.days_in_status}d</span>` : "";
 
 // Stalest open (planned/running) non-orphaned experiment by days_in_status,
 // or null when every open card is fresh, closed, or orphaned.
@@ -2012,11 +2174,11 @@ async function loseExperiment(id, anchorEl) {
       method: "PATCH", headers: { "content-type": "application/json" },
       body: JSON.stringify({ status: "lost", result: pm.trim(), post_mortem: pm.trim() }),
     });
-    toast("Experiment closed as lost");
+    toast(`Experiment marked as ${statusLabel("lost", "experiment")}.`);
     await refreshTargets({ runs: false });
   } catch (e) { toast(`Close failed: ${e.message}${missingMoneyColumnHint(e.message)}`); }
   };
-  inlinePostMortem(loseContainer, { label: "One-line post-mortem (required to close as lost):", placeholder: "One-line post-mortem (required to close as lost):", confirmText: "Lose", onSubmit: (pm) => doLose(pm), cancelToast: "Close cancelled — post-mortem required." });
+  inlinePostMortem(loseContainer, { label: "Why did it not work?", placeholder: "Short reason why it did not work", confirmText: statusLabel("lost", "experiment"), onSubmit: (pm) => doLose(pm), cancelToast: "Close cancelled. Write a short reason first." });
 }
 
 // One-click Win for planned/running experiments: one inline $ amount, one
@@ -2049,11 +2211,11 @@ async function winExperiment(id, anchorEl) {
         ...(revenueSource ? { revenue_source: revenueSource } : {}),
         ...(spentCents === null || spentCents === undefined ? {} : { spent_cents: spentCents }) }),
     });
-    toast("Experiment closed as won" + (droppedSourceOf(saved) ? droppedSourceSuffix : ""));
+    toast(`Experiment marked as ${statusLabel("won", "experiment")}.` + (droppedSourceOf(saved) ? droppedSourceSuffix : ""));
     await refreshTargets({ runs: false });
   } catch (e) { toast(`Close failed: ${e.message}${missingMoneyColumnHint(e.message)}`); }
   };
-  inlineWinClose(winContainer, { label: "One-line post-mortem (required to close as won):", placeholder: "One-line post-mortem (required to close as won):", confirmText: "Win", onSubmit: (pm, revenueCents, revenueSource, spentCents) => doWin(pm, revenueCents, revenueSource, spentCents), cancelToast: "Win cancelled — post-mortem required." });
+  inlineWinClose(winContainer, { label: "What happened? (short note)", placeholder: "Short note on what happened", confirmText: statusLabel("won", "experiment"), onSubmit: (pm, revenueCents, revenueSource, spentCents) => doWin(pm, revenueCents, revenueSource, spentCents), cancelToast: "Close cancelled. Write a short note first." });
 }
 
 function renderExperiments() {
@@ -2077,7 +2239,7 @@ function renderExperiments() {
   const expsFailed = state.apiFailures.includes("/api/experiments");
   const decisions = healthDecisions !== null ? healthDecisions : (expsFailed ? null : fallbackDecisions(exps));
   let summary = exps.length
-    ? `${exps.length} experiments · ${running} running · ${won} won`
+    ? `${exps.length} experiments · ${running} ${statusLabel("running", "experiment").toLowerCase()} · ${won} ${statusLabel("won", "experiment").toLowerCase()}`
     : (state.apiFailures.includes("/api/experiments")
       ? "Could not load experiments — see the banner above and retry."
       : "No experiments yet.");
@@ -2103,7 +2265,7 @@ function renderExperiments() {
   const summaryEl = $("#exp-summary");
   if (nudge) {
     const startBtn = nudge.status === "planned" ? ` <button id="exp-nudge-start" class="btn small" type="button">Start it</button>` : "";
-    summaryEl.innerHTML = `${esc(summary)}${vettedBtn} · <span class="nudge">Nudge: &ldquo;${esc(nudge.name)}&rdquo; has been ${esc(nudge.status)} ${nudge.days_in_status}d <button id="exp-nudge-open" class="btn small ghost" type="button">Show it</button>${startBtn}</span>`;
+    summaryEl.innerHTML = `${esc(summary)}${vettedBtn} · <span class="nudge">Nudge: &ldquo;${esc(nudge.name)}&rdquo; has been ${esc(statusLabel(nudge.status, "experiment").toLowerCase())} ${nudge.days_in_status}d <button id="exp-nudge-open" class="btn small ghost" type="button">Show it</button>${startBtn}</span>`;
     $("#exp-nudge-open").addEventListener("click", () => focusNudgeCard(nudge));
     if (nudge.status === "planned") $("#exp-nudge-start").addEventListener("click", () => startExperiment(nudge.id));
     if (vettedBtn) $("#exp-vetted-noexp").addEventListener("click", () => setVettedNoExpFilter(!state.vettedNoExpOnly));
@@ -2116,15 +2278,15 @@ function renderExperiments() {
   $("#board").innerHTML = EXP_COLS.map(([st, label]) => {
     const list = exps.filter((e) => e.status === st)
       .sort((a, b) => (b.days_in_status ?? -1) - (a.days_in_status ?? -1));
-    return `<div class="column"><h3>${label} (${list.length})</h3>` +
+    return `<div class="column"><h3>${esc(label)} (${list.length})</h3>` +
       (list.map((e) => `
         <div class="card" data-id="${e.id}" data-opp="${e.opportunity_id}"${e.orphaned ? ` data-orphan="1"` : ""}>
           <h4>${esc(e.name)}</h4>
-          <p>${e.orphaned ? `<span class="pill st-killed">orphaned</span> ` : ""}${esc(e.opportunity_title || "(opportunity deleted)")}${e.metric ? ` · ${esc(e.metric)}` : ""}${ageChip(e)}${runningMismatchBadge(e)}${e.revenue_cents > 0 ? ` · <span class="mono">${moneyCents(e.revenue_cents)} rev</span>${e.revenue_source ? ` via ${esc(e.revenue_source)}` : ""}` : ""}${e.spent_cents > 0 ? ` · <span class="mono">${moneyCents(e.spent_cents)} spent</span>` : ""}</p>
-          <div class="meta">${statusPill(e.status)}
+          <p>${e.orphaned ? `<span class="pill st-error">orphaned</span> ` : ""}${esc(e.opportunity_title || "(opportunity deleted)")}${e.metric ? ` · ${esc(e.metric)}` : ""}${ageChip(e)}${runningMismatchBadge(e)}${e.revenue_cents > 0 ? ` · <span class="mono">${moneyCents(e.revenue_cents)} rev</span>${e.revenue_source ? ` via ${esc(e.revenue_source)}` : ""}` : ""}${e.spent_cents > 0 ? ` · <span class="mono">${moneyCents(e.spent_cents)} spent</span>` : ""}</p>
+          <div class="meta">${statusPill(e.status, "experiment")}
             <span class="muted mono">${esc(e.result ? `→ ${e.result.slice(0, 40)}` : (e.target || ""))}</span></div>
           ${e.status === "planned" && !e.orphaned ? `<p style="margin:6px 0 0"><button class="btn small" data-start-exp="${e.id}" type="button">Start</button></p>` : ""}
-          ${(e.status === "planned" || e.status === "running") && !e.orphaned ? `<p style="margin:6px 0 0"><button class="btn small" data-win-exp="${e.id}" type="button">Win</button> <button class="btn small ghost danger" data-lose-exp="${e.id}" type="button">Lose</button></p>` : ""}
+          ${(e.status === "planned" || e.status === "running") && !e.orphaned ? `<p style="margin:6px 0 0"><button class="btn small" data-win-exp="${e.id}" type="button">${esc(statusLabel("won", "experiment"))}</button> <button class="btn small ghost" data-lose-exp="${e.id}" type="button">${esc(statusLabel("lost", "experiment"))}</button></p>` : ""}
         </div>`).join("") || `<p class="muted">—</p>`) + `</div>`;
   }).join("");
   document.querySelectorAll("#board .card").forEach((c) => {
@@ -2200,7 +2362,7 @@ function renderRuns() {
       <td class="mono">${esc((r.finished_at || "—").slice(0, 16).replace("T", " "))}</td>
       <td>${r.status === "ok" ? `<span class="pill st-scaling">ok</span>`
         : r.status === "running" ? `<span class="pill st-testing">running</span>${isStaleRunning(r) ? ` <span class="pill st-paused" title="Running past the 30-min reaper window — likely stranded, the worker reaps it">stale?</span>` : ""}`
-        : `<span class="pill st-killed">error</span>`}</td>
+        : `<span class="pill st-error">error</span>`}</td>
       <td class="num">${r.signals_seen}</td><td class="num">${r.added}</td>
       <td class="num">${r.updated}</td><td class="num">${r.briefs}</td>
       <td class="num">${r.ai_calls}</td>
@@ -2247,18 +2409,29 @@ const briefSourceLine = (s) => {
   const href = safeUrl(s.url);
   return href ? `<a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(s.title || href)}</a>` : esc(s.title || s.url || "");
 };
-function briefHtml(b) {
-  if (!b) return `<p class="muted">No brief yet — the agent writes one for unbriefed opportunities automatically.</p>`;
+function briefHtml(b, opts = {}) {
+  if (!b) return "";
+  const summary = opts && opts.skipSummary ? "" : String(b.summary || "").trim();
+  const whatWorks = String(b.what_works || "").trim();
   const nums = briefList(b.numbers_json).map(briefNumberLine).filter(Boolean);
+  const risks = String(b.risks || "").trim();
+  const firstSteps = String(b.first_steps || "").trim();
   const srcs = briefList(b.sources_json).map(briefSourceLine).filter(Boolean);
-  return `
-    <p class="prose">${esc(b.summary)}</p>
-    <h3>What works</h3><p class="prose">${esc(b.what_works)}</p>
-    ${nums.length ? `<h3>Numbers</h3><p class="prose">${nums.join("\n")}</p>` : ""}
-    <h3>Risks</h3><p class="prose">${esc(b.risks)}</p>
-    <h3>First steps</h3><p class="prose">${esc(b.first_steps)}</p>
-    ${srcs.length ? `<h3>Sources</h3><p class="prose">${srcs.join("\n")}</p>` : ""}
-    <p class="muted mono">brief v${esc(b.version)} · ${esc(b.author)} · ${esc((b.created_at || "").slice(0, 10))}</p>`;
+  if (!summary && !whatWorks && !nums.length && !risks && !firstSteps && !srcs.length) return "";
+  const meta = [
+    b.version ? `brief v${esc(b.version)}` : "",
+    b.author ? esc(b.author) : "",
+    b.created_at ? esc(String(b.created_at).slice(0, 10)) : "",
+  ].filter(Boolean).join(" · ");
+  return [
+    summary ? `<p class="prose">${esc(summary)}</p>` : "",
+    whatWorks ? `<h3>What works</h3><p class="prose">${esc(whatWorks)}</p>` : "",
+    nums.length ? `<h3>Numbers</h3><p class="prose">${nums.join("\n")}</p>` : "",
+    risks ? `<h3>Risks</h3><p class="prose">${esc(risks)}</p>` : "",
+    firstSteps ? `<h3>First steps</h3><p class="prose">${esc(firstSteps)}</p>` : "",
+    srcs.length ? `<h3>Sources</h3><p class="prose">${srcs.join("\n")}</p>` : "",
+    meta ? `<p class="muted mono">${meta}</p>` : "",
+  ].filter(Boolean).join("\n");
 }
 
 // Drawer skills (audit 2026-09-20-round4 Task 3): skills_needed is
@@ -2279,11 +2452,21 @@ async function openDrawer(id, focusExp = null) {
     state.detail = d;
     if (d && d.opportunity) setCachedDetail(Number(id), d);
     const o = d.opportunity;
+    const b = d.briefs && d.briefs[0];
+    const isStoppedOrHeld = o.status === "paused" || o.status === "killed";
+    const reasonText = isStoppedOrHeld ? ideaReason(o, b) : "";
+    const topReason = isStoppedOrHeld
+      ? `<div class="drawer-reason"><b>Reason:</b> ${esc(reasonText)}</div>`
+      : "";
+    const skipBriefSummary = isStoppedOrHeld && Boolean(b) && (!cleanReasonText(b.summary) || cleanReasonText(b.summary) === reasonText);
+    const briefBody = briefHtml(b, { skipSummary: skipBriefSummary });
+    const displayNotes = formatNotesForDisplay(o.notes);
     $("#drawer-slug").textContent = o.slug;
     $("#drawer-body").innerHTML = `
-      <p>${statusPill(o.status)} <span class="muted">· ${esc(o.category)} · score </span><b class="mono">${esc(o.score)}</b>${String(o.notes || "").includes("UNREVIEWED") ? ' <span class="muted">(capped — unreviewed)</span>' : ""}</p>
-      ${String(o.notes || "").includes("UNREVIEWED") ? '<div class="review-actions"><button class="btn small" id="drawer-vet" type="button">Vet</button> <button class="btn small ghost danger" id="drawer-kill" type="button">Kill</button></div>' : ""}
+      <p>${statusPill(o.status, "idea")} <span class="muted">· ${esc(o.category)} · score </span><b class="mono">${esc(o.score)}</b>${String(o.notes || "").includes("UNREVIEWED") ? ' <span class="muted">(capped — unreviewed)</span>' : ""}</p>
+      ${String(o.notes || "").includes("UNREVIEWED") ? '<div class="review-actions"><button class="btn small" id="drawer-vet" type="button">Vet</button> <button class="btn small ghost" id="drawer-kill" type="button">Drop</button></div>' : ""}
       <h2>${esc(o.title)}</h2>
+      ${topReason}
       <p class="muted">${esc(o.one_liner || "")}</p>
       <h3>Facts</h3>
       <dl class="kv">
@@ -2294,16 +2477,16 @@ async function openDrawer(id, focusExp = null) {
         <dt>Value/effort/conf/fit</dt><dd class="mono">${o.value} / ${o.effort} / ${o.confidence} / ${o.fit}</dd>
         <dt>Source</dt><dd>${safeUrl(o.source_url) ? `<a href="${esc(safeUrl(o.source_url))}" target="_blank" rel="noreferrer">${esc(o.source)}</a>` : esc(o.source)}</dd>
       </dl>
-      ${o.notes ? `<h3>Notes</h3><p class="prose">${esc(o.notes)}</p>` : ""}
-      <h3>Research brief</h3>${briefHtml(d.briefs[0])}
+      ${displayNotes ? `<h3>Notes</h3><p class="prose">${esc(displayNotes)}</p>` : ""}
+      ${briefBody ? `<h3>Research brief</h3>${briefBody}` : ""}
       <h3>Experiments (${d.experiments.length})</h3>
-      <p class="muted" style="font-size:12.5px">Closing as won/lost requires result + post-mortem; ended_at stamps automatically. Running stamps started_at when empty.</p>
+      <p class="muted" style="font-size:12.5px">Closing as ${esc(statusLabel("won", "experiment"))} or ${esc(statusLabel("lost", "experiment"))} needs a result and a short reason. Dates are added automatically.</p>
       ${d.experiments.length ? d.experiments.map((e) => `
         <div class="card" data-exp="${e.id}" ${focusExp === e.id ? `style="border-color:var(--green)"` : ""}>
           <h4>${esc(e.name)}</h4>
           <p>${esc(e.hypothesis || "")}</p>
-          <div class="meta">${statusPill(e.status)}<span class="muted mono">${esc(e.result || e.target || "")}</span> <span class="muted mono">${moneyCentsOrUnknown(e.revenue_cents)} rev / ${moneyCentsOrUnknown(e.spent_cents)} spent${e.revenue_source ? ` via ${esc(e.revenue_source)}` : ""}${e.ended_at ? ` · ended ${esc(String(e.ended_at).slice(0, 10))}` : ""}</span></div>
-          ${e.post_mortem ? `<p><b>Post-mortem:</b> ${esc(e.post_mortem)}</p>` : ""}
+          <div class="meta">${statusPill(e.status, "experiment")}<span class="muted mono">${esc(e.result || e.target || "")}</span> <span class="muted mono">${moneyCentsOrUnknown(e.revenue_cents)} rev / ${moneyCentsOrUnknown(e.spent_cents)} spent${e.revenue_source ? ` via ${esc(e.revenue_source)}` : ""}${e.ended_at ? ` · ended ${esc(String(e.ended_at).slice(0, 10))}` : ""}</span></div>
+          ${e.post_mortem ? `<p><b>What happened:</b> ${esc(e.post_mortem)}</p>` : ""}
           <p style="margin-top:6px"><button class="btn small ghost" data-edit-exp="${e.id}" type="button">Update</button></p>
         </div>`).join("") : `<p class="muted">None yet.</p>`}
       <div id="admin-zone"></div>`;
@@ -2359,7 +2542,7 @@ function renderAdminZone() {
   const suggestion = suggestRescore(o, state.detail.experiments || []);
   const suggestHtml = suggestion ? `
     <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--wash);font-size:13px">
-      <b>Suggested rescore</b> from &ldquo;${esc(suggestion.name)}&rdquo; (${esc(suggestion.status)}):
+      <b>Suggested rescore</b> from &ldquo;${esc(suggestion.name)}&rdquo; (${esc(statusLabel(suggestion.status, "experiment"))}):
       value ${suggestion.from.value}→${suggestion.to.value}, confidence ${suggestion.from.confidence}→${suggestion.to.confidence}.
       <button class="btn small" id="az-apply-suggest" type="button">Apply suggestion</button>
     </div>` : "";
@@ -2369,7 +2552,7 @@ function renderAdminZone() {
     <div class="admin-grid">
       <label>Status
         <select id="az-status">${["backlog", "researching", "testing", "scaling", "paused", "killed"]
-          .map((s) => `<option ${s === o.status ? "selected" : ""}>${s}</option>`).join("")}</select></label>
+          .map((s) => `<option value="${s}" ${s === o.status ? "selected" : ""}>${esc(statusLabel(s, "idea"))}</option>`).join("")}</select></label>
       <label>Value 1–10<input id="az-value" type="number" min="1" max="10" value="${o.value}"></label>
       <label>Effort 1–10<input id="az-effort" type="number" min="1" max="10" value="${o.effort}"></label>
       <label>Confidence 1–10<input id="az-conf" type="number" min="1" max="10" value="${o.confidence}"></label>
@@ -2406,12 +2589,12 @@ function renderAdminZone() {
               est_monthly_low: lo, est_monthly_high: hi, notes: killedNotes,
             }),
           });
-          toast(`Saved — new score ${r.score}`);
+          toast("Dropped. The reason is saved.");
           await refreshTargets({ experiments: false, runs: false });
           openDrawer(o.id);
         } catch (e) { toast(`Save failed: ${e.message}`); }
         };
-        inlinePostMortem(azContainer, { label: "One-line post-mortem (required to kill):", placeholder: "One-line post-mortem (required to kill):", confirmText: "Kill", onSubmit: (pm) => doAzKill(pm), cancelToast: "Kill cancelled — post-mortem required." });
+        inlinePostMortem(azContainer, { label: "Why drop it?", placeholder: "Why drop it?", confirmText: "Drop", onSubmit: (pm) => doAzKill(pm), cancelToast: "Drop cancelled. Write a short reason first." });
         return;
       }
       const r = await api(`/api/opportunities/${o.id}`, {
@@ -2531,7 +2714,7 @@ $("#btn-add").addEventListener("click", () => {
     <div class="row">
       <label>Category<input id="m-cat" value="services" maxlength="40"></label>
       <label>Status<select id="m-status">
-        ${["backlog", "researching", "testing"].map((s) => `<option>${s}</option>`).join("")}</select></label>
+        ${["backlog", "researching", "testing"].map((s) => `<option value="${s}">${esc(statusLabel(s, "idea"))}</option>`).join("")}</select></label>
       <label>Value 1–10<input id="m-v" type="number" min="1" max="10" value="5"></label>
       <label>Effort 1–10<input id="m-e" type="number" min="1" max="10" value="5"></label>
       <label>Confidence 1–10<input id="m-c" type="number" min="1" max="10" value="3"></label>
@@ -2589,7 +2772,7 @@ function openExperimentModal(exp, defaultOpp = null) {
     <div class="row">
       <label>Status<select id="m-status">
         ${["planned", "running", "won", "lost", "paused"].map((s) =>
-          `<option ${exp?.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></label>
+          `<option value="${s}" ${exp?.status === s ? "selected" : ""}>${esc(statusLabel(s, "experiment"))}</option>`).join("")}</select></label>
       <label>Budget cap<input id="m-budget" value="${esc(exp?.budget_cap || "")}"></label>
       <label>Metric<input id="m-metric" value="${esc(isNew ? pre.metric : (exp?.metric || ""))}"></label>
       <label>Target<input id="m-target" value="${esc(isNew ? pre.target : (exp?.target || ""))}"></label>
@@ -2599,7 +2782,7 @@ function openExperimentModal(exp, defaultOpp = null) {
       <label>Revenue source<input id="m-source" maxlength="120" value="${esc(exp?.revenue_source || "")}"></label>
       <label>Result<input id="m-result" value="${esc(exp?.result || "")}"></label>
     </div>
-    <label>Post-mortem (required when won/lost)<textarea id="m-pm">${esc(exp?.post_mortem || "")}</textarea></label>
+    <label>What happened (required for ${esc(statusLabel("won", "experiment"))} / ${esc(statusLabel("lost", "experiment"))})<textarea id="m-pm">${esc(exp?.post_mortem || "")}</textarea></label>
     <div class="actions">
       <button class="btn ghost" data-modal-cancel="1" type="button">Cancel</button>
       <button class="btn" id="m-save" value="default" type="submit">${isNew ? "Log" : "Save"}</button>
@@ -2712,7 +2895,7 @@ $("#btn-run").addEventListener("click", async () => {
 /* ---- read-only warnings (no auto-transitions) ---- */
 const testingBadge = (o) =>
   o.status === "testing" && !(Number(o.experiment_count) > 0)
-    ? ` <span class="warn-badge" title="Status is testing but no experiments are logged">testing · 0 experiments</span>`
+    ? ` <span class="warn-badge" title="Status is ${esc(statusLabel("testing", "idea"))} but no experiments are logged">${esc(statusLabel("testing", "idea"))} · 0 experiments</span>`
     : "";
 
 // A testing row whose experiments exist but none is running is stuck
@@ -2724,7 +2907,7 @@ const testingIdleBadge = (o) => {
   if (!o || o.status !== "testing") return "";
   const mine = (state.experiments || []).filter((e) => String(e.opportunity_id) === String(o.id));
   if (!mine.length || mine.some((e) => e.status === "running")) return "";
-  return ` <span class="warn-badge" title="Status is testing but no experiment is running">testing · nothing running</span>`;
+  return ` <span class="warn-badge" title="Status is ${esc(statusLabel("testing", "idea"))} but no experiment is running">${esc(statusLabel("testing", "idea"))} · nothing running</span>`;
 };
 
 // A score with no evidence behind it must say so: pill in the score cell
@@ -2738,7 +2921,7 @@ const runningMismatchBadge = (e) => {
   if (e.status !== "running" || e.orphaned) return "";
   const parent = state.opportunities.find((o) => String(o.id) === String(e.opportunity_id));
   return parent && parent.status === "researching"
-    ? ` <span class="warn-badge" title="Experiment is running but its opportunity is still researching">running exp · opp still researching</span>`
+    ? ` <span class="warn-badge" title="Experiment is ${esc(statusLabel("running", "experiment"))} but its opportunity is still ${esc(statusLabel("researching", "idea"))}">${esc(statusLabel("running", "experiment"))} exp · idea still ${esc(statusLabel("researching", "idea"))}</span>`
     : "";
 };
 
