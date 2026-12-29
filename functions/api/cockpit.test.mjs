@@ -257,7 +257,7 @@ describe("GET /api/products and functions/lib/products.js", () => {
     assert.equal(out.partner_clicks, null);
   });
 
-  it("caches healthy checks for 15 minutes, all-unhealthy for 1 minute, deduplicates concurrent callers, and ignores request params", async () => {
+  it("caches healthy checks for 15 minutes, all-unhealthy for 1 minute, skips outside calls after a good check, and ignores request params", async () => {
     let clock = Date.parse("2026-12-29T10:00:00Z");
     let fetchCalls = 0;
     let mode = "up";
@@ -279,12 +279,11 @@ describe("GET /api/products and functions/lib/products.js", () => {
       }
       return new Response("", { status: mode === "up" ? 200 : 503 });
     };
-    // Two simultaneous visitors trigger only one check round (15 products + 1 Apify + 1 partner-clicks = 17 fetches).
-    const [a, b] = await Promise.all([
-      getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache }),
-      getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache }),
-    ]);
-    assert.equal(fetchCalls, 17, "concurrent visitors must share one check round");
+    // First check runs 15 products + 1 Apify + 1 partner-clicks = 17 fetches; next call makes no outside call.
+    const a = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache });
+    assert.equal(fetchCalls, 17);
+    const b = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: fetchStub, now: () => clock, cache: fakeCache });
+    assert.equal(fetchCalls, 17, "call right after a good check must make no outside call");
     assert.deepEqual(a, b);
     assert.deepEqual(a.partner_clicks, { days: 30, clicks: 12 });
     assert.equal(cacheStore.size, 1, "cache uses one fixed synthetic URL");
@@ -326,6 +325,161 @@ describe("GET /api/products and functions/lib/products.js", () => {
     assert.ok(seenUrls.every((u) => !u.includes("evil.test") && !u.includes("127.0.0.1")), "request parameters must never influence fetched URLs");
     const postRes = await call(makeD1(), "products", { method: "POST", token: "secret", body: {} });
     assert.equal(postRes.status, 404, "POST /api/products must not be allowed");
+  });
+
+  it("does not block a second call when a first call's outside fetches never finish", async () => {
+    const clock = Date.parse("2026-12-29T10:00:00Z");
+    const pendingRejects = [];
+    let cleanup = false;
+    let firstCalls = 0;
+    const stalledFetch = () => {
+      firstCalls++;
+      if (cleanup) return Promise.reject(new Error("test cleanup"));
+      return new Promise((_, reject) => { pendingRejects.push(reject); });
+    };
+    let secondCalls = 0;
+    const okFetch = async (url) => {
+      secondCalls++;
+      if (String(url).startsWith("https://api.apify.com/")) {
+        return new Response(JSON.stringify({ data: { total: 4, items: [{ stats: { totalUsers30Days: 2 } }, { stats: { totalUsers30Days: 1 } }] } }), { status: 200 });
+      }
+      if (String(url) === "https://vimplement-tools.pages.dev/api/partner-clicks") {
+        return new Response(JSON.stringify({ ok: true, days: 30, clicks: 7 }), { status: 200 });
+      }
+      return new Response("", { status: 200 });
+    };
+    const cacheStore = new Map();
+    let cachePuts = 0;
+    const fakeCache = {
+      async match(req) { const hit = cacheStore.get(req.url); return hit ? hit.clone() : undefined; },
+      async put(req, res) { cachePuts++; cacheStore.set(req.url, res.clone()); },
+    };
+
+    const first = getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: stalledFetch, now: () => clock, cache: fakeCache, timeoutMs: 5000 });
+    try {
+      await new Promise((r) => setImmediate(r));
+      assert.ok(firstCalls > 0, "first call must have started its outside calls");
+      const second = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: okFetch, now: () => clock, cache: fakeCache, timeoutMs: 5000 });
+      assert.equal(secondCalls, 17, "second call must run its own full check");
+      assert.equal(second.products.length, 15);
+      assert.ok(second.products.every((p) => p.state === "up"));
+      assert.deepEqual(second.apify, { tools: 4, tools_used_30d: 2 });
+      assert.deepEqual(second.partner_clicks, { days: 30, clicks: 7 });
+      assert.equal(cachePuts, 1, "healthy second call must populate edge cache once");
+      const firstState = await Promise.race([first.then(() => "settled", () => "settled"), Promise.resolve("pending")]);
+      assert.equal(firstState, "pending", "second call must finish while first call is still stuck");
+
+      // After the second call's good check, a third call makes no outside call.
+      const third = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: okFetch, now: () => clock, cache: fakeCache, timeoutMs: 5000 });
+      assert.equal(secondCalls, 17, "call after a good check must make no outside call");
+      assert.deepEqual(third, second);
+
+      // Once the stalled first call settles with down results, neither memCache nor edge cache is overwritten.
+      cleanup = true;
+      while (pendingRejects.length) pendingRejects.pop()(new Error("test cleanup"));
+      const settledFirst = await first;
+      assert.ok(settledFirst.products.every((p) => p.state === "down"), "stalled first call settles with down results");
+      assert.equal(cachePuts, 1, "late down result must not overwrite edge cache");
+
+      const fourth = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: okFetch, now: () => clock, cache: fakeCache, timeoutMs: 5000 });
+      assert.equal(secondCalls, 17, "subsequent call must still hit memory cache");
+      assert.deepEqual(fourth, second, "subsequent call must still receive healthy second call's cached data");
+
+      _resetProductsCacheForTests();
+      const fifth = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: okFetch, now: () => clock, cache: fakeCache, timeoutMs: 5000 });
+      assert.equal(secondCalls, 17, "cold-memory call must still hit healthy edge cache");
+      assert.deepEqual(fifth, second, "edge cache must still hold healthy second call's data");
+    } finally {
+      cleanup = true;
+      while (pendingRejects.length) pendingRejects.pop()(new Error("test cleanup"));
+      await first.catch(() => {});
+    }
+  });
+
+  it("does not downgrade memCache when a slow edge-cache hit settles after a fresher check", async () => {
+    const clock = Date.parse("2026-12-29T10:00:00Z");
+    const olderCheckedAt = new Date(clock - 5 * 60 * 1000).toISOString();
+    const olderData = {
+      products: PRODUCTS.map((p) => ({ ...p, state: "up", checked_at: olderCheckedAt })),
+      apify: null,
+      partner_clicks: null,
+      checked_at: olderCheckedAt,
+    };
+    let releaseHit;
+    const slowEdgeCache = {
+      async match() {
+        return {
+          json: () => new Promise((resolve) => { releaseHit = () => resolve(olderData); }),
+        };
+      },
+      async put() {},
+    };
+    const okFetch = async (url) => {
+      if (String(url).startsWith("https://api.apify.com/")) {
+        return new Response(JSON.stringify({ data: { total: 2, items: [] } }), { status: 200 });
+      }
+      if (String(url) === "https://vimplement-tools.pages.dev/api/partner-clicks") {
+        return new Response(JSON.stringify({ ok: true, days: 30, clicks: 3 }), { status: 200 });
+      }
+      return new Response("", { status: 200 });
+    };
+
+    const slowEdgeCall = getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: okFetch, now: () => clock, cache: slowEdgeCache });
+    await new Promise((r) => setImmediate(r));
+    const fresher = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: okFetch, now: () => clock, cache: null });
+    assert.equal(fresher.checked_at, "2026-12-29T10:00:00.000Z");
+
+    releaseHit();
+    await slowEdgeCall;
+
+    let extraFetches = 0;
+    const later = await getProductsCached({
+      origin: "https://aimoney.pages.dev",
+      fetchImpl: async () => { extraFetches++; return new Response("", { status: 200 }); },
+      now: () => clock + 12 * 60 * 1000,
+      cache: null,
+    });
+    assert.equal(extraFetches, 0, "fresher memCache entry must stay valid past the older edge hit's expiry");
+    assert.deepEqual(later, fresher, "memCache must keep the fresher check rather than the older edge hit");
+  });
+
+  it("answers with older in-memory data and its old checked_at when a later check throws, and throws when memory is empty", async () => {
+    let clock = Date.parse("2026-12-29T10:00:00Z");
+    const boom = async () => { throw new Error("unexpected check crash"); };
+
+    // Without older data, the error still goes through.
+    await assert.rejects(
+      () => getProductsCached({ origin: "https://aimoney.pages.dev", now: () => clock, cache: null, checkImpl: boom }),
+      /unexpected check crash/
+    );
+
+    const okFetch = async (url) => {
+      if (String(url).startsWith("https://api.apify.com/")) {
+        return new Response(JSON.stringify({ data: { total: 3, items: [] } }), { status: 200 });
+      }
+      if (String(url) === "https://vimplement-tools.pages.dev/api/partner-clicks") {
+        return new Response(JSON.stringify({ ok: true, days: 30, clicks: 5 }), { status: 200 });
+      }
+      return new Response("", { status: 200 });
+    };
+    const first = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: okFetch, now: () => clock, cache: null });
+    assert.equal(first.checked_at, "2026-12-29T10:00:00.000Z");
+
+    // Cache expires after 16 minutes; the fresh check throws -> older data returns with its old checked_at.
+    clock += 16 * 60 * 1000;
+    const fallback = await getProductsCached({ origin: "https://aimoney.pages.dev", now: () => clock, cache: null, checkImpl: boom });
+    assert.deepEqual(fallback, first);
+    assert.equal(fallback.checked_at, "2026-12-29T10:00:00.000Z");
+
+    // Next call after recovery still refreshes instead of keeping the old data cached forever.
+    clock += 60 * 1000;
+    const refreshed = await getProductsCached({ origin: "https://aimoney.pages.dev", fetchImpl: okFetch, now: () => clock, cache: null });
+    assert.equal(refreshed.checked_at, "2026-12-29T10:17:00.000Z");
+  });
+
+  it("leaves no inFlight identifier in functions/lib/products.js", () => {
+    const src = readFileSync(join(ROOT, "functions/lib/products.js"), "utf8");
+    assert.equal(/\binFlight\b/i.test(src), false, "functions/lib/products.js must not contain inFlight");
   });
 });
 

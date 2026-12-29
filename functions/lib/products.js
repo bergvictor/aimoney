@@ -164,44 +164,52 @@ export function productsCacheTtlMs(result) {
 }
 
 let memCache = null;
-let inFlight = null;
 
 export function _resetProductsCacheForTests() {
   memCache = null;
-  inFlight = null;
 }
 
 const defaultCache = () => (typeof caches !== "undefined" && caches && caches.default ? caches.default : null);
 
-export async function getProductsCached({ origin, fetchImpl, now, cache, timeoutMs } = {}) {
+export async function getProductsCached({ origin, fetchImpl, now, cache, timeoutMs, checkImpl } = {}) {
   const getNow = typeof now === "function" ? now : () => (now === undefined ? Date.now() : Number(now));
   const current = getNow();
   if (memCache && current < memCache.expiresAt) return memCache.data;
-  if (inFlight) return inFlight;
 
   const useFetch = fetchImpl || globalThis.fetch;
+  const runCheck = checkImpl || checkProducts;
   const useCache = cache === undefined ? defaultCache() : cache;
   const cacheKey = useCache && origin ? new Request(new URL(CACHE_PATH, origin).toString(), { method: "GET" }) : null;
 
-  inFlight = (async () => {
-    if (cacheKey) {
-      try {
-        const hit = await useCache.match(cacheKey);
-        if (hit) {
-          const data = await hit.json();
-          const checkedMs = Date.parse(String((data && data.checked_at) || ""));
-          const ttlMs = productsCacheTtlMs(data);
-          if (Number.isFinite(checkedMs) && Array.isArray(data && data.products) && checkedMs + ttlMs > getNow()) {
-            memCache = { data, expiresAt: checkedMs + ttlMs };
-            return data;
-          }
+  if (cacheKey) {
+    try {
+      const hit = await useCache.match(cacheKey);
+      if (hit) {
+        const data = await hit.json();
+        const checkedMs = Date.parse(String((data && data.checked_at) || ""));
+        const ttlMs = productsCacheTtlMs(data);
+        const expiresAt = checkedMs + ttlMs;
+        if (Number.isFinite(checkedMs) && Array.isArray(data && data.products) && expiresAt > getNow()) {
+          if (!memCache || expiresAt > memCache.expiresAt) memCache = { data, expiresAt };
+          return data;
         }
-      } catch { /* fall through to a fresh check */ }
-    }
-    const ts = getNow();
-    const data = await checkProducts(PRODUCTS, useFetch, ts, { timeoutMs });
-    const ttlMs = productsCacheTtlMs(data);
-    memCache = { data, expiresAt: ts + ttlMs };
+      }
+    } catch { /* fall through to a fresh check */ }
+  }
+
+  let ts;
+  let data;
+  try {
+    ts = getNow();
+    data = await runCheck(PRODUCTS, useFetch, ts, { timeoutMs });
+  } catch (err) {
+    if (memCache && memCache.data) return memCache.data;
+    throw err;
+  }
+  const ttlMs = productsCacheTtlMs(data);
+  const expiresAt = ts + ttlMs;
+  if (!memCache || expiresAt > memCache.expiresAt) {
+    memCache = { data, expiresAt };
     if (cacheKey) {
       try {
         await useCache.put(cacheKey, new Response(JSON.stringify(data), {
@@ -212,12 +220,6 @@ export async function getProductsCached({ origin, fetchImpl, now, cache, timeout
         }));
       } catch { /* in-memory cache still holds this result */ }
     }
-    return data;
-  })();
-
-  try {
-    return await inFlight;
-  } finally {
-    inFlight = null;
   }
+  return data;
 }

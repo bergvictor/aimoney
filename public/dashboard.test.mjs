@@ -3929,6 +3929,11 @@ describe("Start tab: public-first layout, full brief, products, archive and host
       },
     });
     await app.settle();
+    assert.ok(app.$("#today-root").innerHTML.includes("Checking the sites..."), "must keep checking while waiting to retry");
+    const retry = app.timers.filter((t) => t.ms === 1500);
+    assert.equal(retry.length, 1, "must schedule one retry after 1.5s");
+    retry[0].fn();
+    await app.settle();
     const out = app.$("#today-root").innerHTML;
     assert.ok(out.includes("Only Active") && out.includes("Fallback step") && out.includes("Fallback summary"), "list texts must show when full brief fails");
     assert.ok(!out.includes("a month"), "must omit monthly range when both numbers are 0");
@@ -3947,6 +3952,138 @@ describe("Start tab: public-first layout, full brief, products, archive and host
     const out2 = noApify.$("#today-root").innerHTML;
     assert.ok(out2.includes("Apify tools") && out2.includes("Per result") && !out2.includes("used in the last 30 days"), "missing apify stats must leave that part out");
     assert.ok(out2.includes("Affiliate links") && !out2.includes("clicks in"), "missing partner clicks must leave that line out");
+  });
+
+  it("retries /api/products once: shows products on second try without ever showing the error", async () => {
+    let productCalls = 0;
+    const app = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: [] }],
+        "/api/products": () => (++productCalls === 1 ? [500, { error: "blip" }] : [200, sampleProducts(3)]),
+      },
+    });
+    const selfSlot = app.$("#today-root").querySelector('[data-today-slot="public-self"]');
+    const seenHtml = [selfSlot.innerHTML];
+    const origDesc = Object.getOwnPropertyDescriptor(selfSlot, "innerHTML");
+    Object.defineProperty(selfSlot, "innerHTML", {
+      get: () => origDesc.get.call(selfSlot),
+      set: (v) => { seenHtml.push(String(v ?? "")); origDesc.set.call(selfSlot, v); },
+      configurable: true,
+    });
+    await app.settle();
+    assert.equal(productCalls, 1, "only the first call runs before the wait");
+    assert.ok(selfSlot.innerHTML.includes("Checking the sites..."), "block must keep saying Checking the sites... during the wait");
+    const retry = app.timers.filter((t) => t.ms === 1500);
+    assert.equal(retry.length, 1, "must schedule one 1.5s retry");
+
+    retry[0].fn();
+    await app.settle();
+    assert.equal(productCalls, 2, "must make one retry call");
+    assert.ok(selfSlot.innerHTML.includes("Apify tools") && selfSlot.innerHTML.includes(">Up</span>"), "second try must show the products");
+    assert.ok(seenHtml.every((h) => !h.includes("Could not check the sites right now.")), "error text must never have appeared");
+    assert.equal(app.timers.filter((t) => t.ms === 1500).length, 1, "must not schedule another retry after success");
+  });
+
+  it("shows the products error after exactly two failed calls and stops retrying", async () => {
+    const app = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: [] }],
+        "/api/products": [500, { error: "down" }],
+      },
+    });
+    await app.settle();
+    assert.equal(fetched(app, "GET", "/api/products").length, 1);
+    assert.ok(app.$("#today-root").innerHTML.includes("Checking the sites..."));
+    assert.ok(!app.$("#today-root").innerHTML.includes("Could not check the sites right now."));
+
+    const retries = app.timers.filter((t) => t.ms === 1500);
+    assert.equal(retries.length, 1, "must schedule one 1.5s retry");
+    retries[0].fn();
+    await app.settle();
+
+    assert.equal(fetched(app, "GET", "/api/products").length, 2, "must make exactly two calls");
+    assert.equal(app.timers.filter((t) => t.ms === 1500).length, 1, "must not retry again after second failure");
+    assert.ok(app.$("#today-root").innerHTML.includes("Could not check the sites right now."));
+  });
+
+  it("lets a newer refresh started during the products retry wait win", async () => {
+    // Sub-case 1: newer refresh finishes before the older wait ends.
+    let calls1 = 0;
+    let health1 = 0;
+    const newerProducts = {
+      checked_at: new Date().toISOString(),
+      apify: null,
+      partner_clicks: null,
+      products: [
+        { id: "fresh-1", name: "Freshly Checked Tool", url: "https://fresh.test/", group: "self", text: "Newer result.", state: "up" },
+      ],
+    };
+    const app1 = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: [] }],
+        "/api/health": () => (++health1 === 1 ? [500, { error: "blip" }] : [200, { ok: true }]),
+        "/api/products": () => {
+          calls1++;
+          if (calls1 === 1) return [500, { error: "first failed" }];
+          if (calls1 === 2) return [200, newerProducts];
+          return [500, { error: "stale retry must not run" }];
+        },
+      },
+    });
+    await app1.settle();
+    const wait1 = app1.timers.filter((t) => t.ms === 1500);
+    assert.equal(wait1.length, 1);
+    app1.$("#api-retry").click();
+    await app1.settle();
+    assert.equal(calls1, 2);
+    assert.ok(app1.$("#today-root").innerHTML.includes("Freshly Checked Tool"));
+
+    wait1[0].fn();
+    await app1.settle();
+    assert.equal(calls1, 2, "stale refresh must not retry after a newer refresh started");
+    assert.ok(app1.$("#today-root").innerHTML.includes("Freshly Checked Tool"));
+    assert.ok(!app1.$("#today-root").innerHTML.includes("Could not check the sites right now."));
+
+    // Sub-case 2: newer refresh is still in flight when the older wait ends.
+    let calls2 = 0;
+    let health2 = 0;
+    let resolveSecond;
+    const pendingWinner = {
+      checked_at: new Date().toISOString(),
+      apify: null,
+      partner_clicks: null,
+      products: [
+        { id: "fresh-2", name: "Second Winner", url: "https://winner.test/", group: "self", text: "Latest.", state: "up" },
+      ],
+    };
+    const app2 = bootDashboard({
+      routes: {
+        "/api/opportunities?limit=200": [200, { opportunities: [] }],
+        "/api/health": () => (++health2 === 1 ? [500, { error: "blip" }] : [200, { ok: true }]),
+        "/api/products": () => {
+          calls2++;
+          if (calls2 === 1) return [500, { error: "first failed" }];
+          if (calls2 === 2) return new Promise((r) => { resolveSecond = r; });
+          return [500, { error: "stale retry must not run" }];
+        },
+      },
+    });
+    await app2.settle();
+    const wait2 = app2.timers.filter((t) => t.ms === 1500);
+    assert.equal(wait2.length, 1);
+    app2.$("#api-retry").click();
+    await app2.settle();
+    assert.equal(calls2, 2);
+
+    wait2[0].fn();
+    await app2.settle();
+    assert.equal(calls2, 2, "stale refresh must stop immediately when a newer refresh is in flight");
+    assert.ok(app2.$("#today-root").innerHTML.includes("Checking the sites..."));
+
+    resolveSecond([200, pendingWinner]);
+    await app2.settle();
+    assert.ok(app2.$("#today-root").innerHTML.includes("Second Winner"));
+    assert.ok(!app2.$("#today-root").innerHTML.includes("Could not check the sites right now."));
   });
 
   it("with a token: renders full order including Check before spending time, public blocks, Job search sources + old marker, without wiping private DOM or open archive on partial repaint", async () => {

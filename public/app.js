@@ -322,6 +322,7 @@ activateTab(new URLSearchParams(location.search).get("tab") || "today", false);
 const TODAY_LOCKED_NOTE = "Enter the admin token to see your money and open jobs.";
 const TODAY_REFUSED_NOTE = "The saved token no longer works. Enter the admin token again.";
 const TODAY_COLLECT_REFRESH_MS = 10000; // the collector runs in the worker's waitUntil
+const PRODUCTS_RETRY_MS = 1500;
 let todaySeq = 0; // a slow answer never paints over a newer one (token change, double tap)
 let scrollTopAfterSignIn = false;
 let topBriefSeq = 0;
@@ -929,14 +930,22 @@ async function loadTopBrief() {
 
 async function refreshProducts() {
   const seq = ++productsSeq;
-  try {
-    const d = await api("/api/products");
-    if (seq !== productsSeq) return;
-    state.products = d && typeof d === "object" && Array.isArray(d.products) ? d : null;
-    state.productsError = !state.products;
-  } catch {
-    if (seq !== productsSeq) return;
-    state.productsError = !state.products;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const d = await api("/api/products");
+      if (seq !== productsSeq) return;
+      state.products = d && typeof d === "object" && Array.isArray(d.products) ? d : null;
+      state.productsError = !state.products;
+      break;
+    } catch {
+      if (seq !== productsSeq) return;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, PRODUCTS_RETRY_MS));
+        if (seq !== productsSeq) return;
+        continue;
+      }
+      state.productsError = !state.products;
+    }
   }
   state.productsLoaded = true;
   renderTodayProducts();
