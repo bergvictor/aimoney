@@ -731,6 +731,9 @@ class BraintrustDirect(unittest.TestCase):
         budget_minimum_usd="75.00",
         budget_maximum_usd="90.00",
         payment_type="hourly",
+        role={"name": "Engineering"},
+        expected_hours_per_week=None,
+        main_skills=[{"name": "Python"}, {"name": "Code Review"}],
         locations=[
             {"location": "Norway", "custom_location": None, "location_type": "google", "country": "NO", "state": None, "city": None},
             {"location": "Europe", "custom_location": "europe", "location_type": "custom", "country": None, "state": None, "city": None},
@@ -742,6 +745,9 @@ class BraintrustDirect(unittest.TestCase):
         budget_minimum_usd="100.00",
         budget_maximum_usd="150.00",
         payment_type="hourly",
+        role={"name": "Engineering"},
+        expected_hours_per_week=20,
+        main_skills=[{"name": "Artificial Intelligence"}],
         locations=[],
     )
     REAL_18226 = bt_job(
@@ -750,6 +756,9 @@ class BraintrustDirect(unittest.TestCase):
         budget_minimum_usd="1500.00",
         budget_maximum_usd="1500.00",
         payment_type="fixed_project",
+        role={"name": "Engineering"},
+        expected_hours_per_week=20,
+        main_skills=[{"name": "React"}, {"name": "TypeScript"}, {"name": "Next.js"}],
         locations=[
             {"location": "Europe", "custom_location": "europe", "location_type": "custom", "country": None, "state": None, "city": None},
             {"location": "South America", "custom_location": "south_america", "location_type": "custom", "country": None, "state": None, "city": None},
@@ -761,6 +770,9 @@ class BraintrustDirect(unittest.TestCase):
         budget_minimum_usd="1350.00",
         budget_maximum_usd=None,
         payment_type="per_task",
+        role={"name": "Engineering"},
+        expected_hours_per_week=20,
+        main_skills=[{"name": "Linux"}],
         locations=[{"location": f"Country {i}", "custom_location": None, "location_type": "google", "country": c}
                    for i, c in enumerate(
                        ["US", "CA", "GB", "DE", "FR", "ES", "IT", "NL", "BE", "SE", "DK", "FI", "NO",
@@ -820,7 +832,7 @@ class BraintrustDirect(unittest.TestCase):
         self.assertEqual(l19303["url"], "https://app.usebraintrust.com/jobs/19303/")
         self.assertEqual(l19303["pay_text"], "$75\u201390 an hour")
         self.assertEqual(l19303["hourly_usd"], 83)
-        self.assertEqual(l19303["fit_note"], "Python, AI. Open to people in Norway.")
+        self.assertEqual(l19303["fit_note"], "Python. Open to people in Norway.")
 
         l18128, why2 = pc.braintrust_job_lead(self.REAL_18128, self.NOW)
         self.assertIsNone(why2)
@@ -856,6 +868,114 @@ class BraintrustDirect(unittest.TestCase):
         direct, why_dh = pc.braintrust_job_lead(bt_job(19500, "Senior Python Engineer", job_type="direct_hire"), self.NOW)
         self.assertIsNone(direct)
         self.assertEqual(why_dh, "full-time employment")
+
+    def test_real_open_to_norway_rows_filter_hours_role_and_purpose_skills(self):
+        rows = [
+            (19303, "Senior Application Security Engineer – Python & AI Evaluation", "Engineering", None,
+             ["Python", "Code Review"], "hourly", "75.00", "90.00", "sent", "Python. Open to people in Norway."),
+            (18226, "Senior Full-Stack Engineer: Independent Technical Audit (React Native / Expo + NestJS)", "Engineering", 20,
+             ["React", "TypeScript", "Next.js"], "fixed_project", "1500.00", "1500.00", "sent", "Web. Open to people in Norway."),
+            (18128, "Senior AI Consultant | Braintrust AI Experts Network (Remote)", "Engineering", 20,
+             ["Artificial Intelligence"], "hourly", "100.00", "150.00", "sent", "AI. Open to people in Norway."),
+            (18137, "Senior Coding, ML & Security Experts - AI Benchmarking", "Engineering", 20,
+             ["Linux"], "per_task", "1350.00", None, "sent", "AI. Open to people in Norway."),
+            (19326, "Sr Project Manager – Human Data & AI Training", "Project & Program Management", 40,
+             ["Project Manager", "Human Data"], "hourly", "75.00", "90.00", "full-time employment", None),
+            (19297, "Senior Backend Engineer (RoR)", "Engineering", 40,
+             ["Ruby on Rails", "Node.js", "TypeScript"], "hourly", "80.00", "100.00", "full-time employment", None),
+            (19289, "Biology PhD Expert - AI Annotation", "Science & Research", 10,
+             ["Life Sciences"], "hourly", "70.00", "90.00", "another profession", None),
+            (18223, "Senior Hardware Design Engineer, AI Dataset Review", "Engineering", 5,
+             ["Electronics Engineering"], "hourly", "70.00", "90.00", "another profession", None),
+            (18177, "Sr Product Designer (AI & Visual Design)", "Design", 20,
+             ["Product Design", "Visual Design", "Artificial Intelligence"], "hourly", "70.00", "90.00", "another profession", None),
+            (18144, "Senior Media, Audio & Linguistics Experts - AI Benchmarking", "Content Creation", 20,
+             ["Linux"], "per_task", "1350.00", None, "another profession", None),
+            (18142, "Senior Finance & Operations Experts - AI Benchmarking", "Finance & Accounting", 20,
+             ["Linux"], "per_task", "1350.00", None, "another profession", None),
+            (18138, "Senior Systems & Hardware Experts - AI Benchmarking", "Engineering", 20,
+             ["Linux"], "per_task", "1350.00", None, "another profession", None),
+            (19999, "Norwegian Language Reviewer - AI Training", "Content Creation", 10,
+             ["Writing"], "hourly", "50.00", "60.00", "sent", "Norwegian. Open to people in Norway."),
+        ]
+        norway = [{"location": "Norway", "custom_location": None, "location_type": "google", "country": "NO"}]
+        for jid, title, role_name, hours, skills, ptype, lo, hi, expected, expected_note in rows:
+            with self.subTest(id=jid, title=title):
+                job = bt_job(
+                    jid,
+                    title,
+                    role={"name": role_name},
+                    expected_hours_per_week=hours,
+                    main_skills=[{"name": s} for s in skills],
+                    payment_type=ptype,
+                    budget_minimum_usd=lo,
+                    budget_maximum_usd=hi,
+                    locations=norway,
+                )
+                lead_, why = pc.braintrust_job_lead(job, self.NOW)
+                if expected == "sent":
+                    self.assertIsNone(why)
+                    self.assertEqual(lead_["external_id"], f"bt_{jid}")
+                    self.assertEqual(lead_["fit_note"], expected_note)
+                else:
+                    self.assertIsNone(lead_)
+                    self.assertEqual(why, expected)
+
+    def test_hours_role_and_main_skills_edge_cases(self):
+        # 35 hours is full-time; 34, None, missing, string, and booleans are not skipped.
+        lead_35, why_35 = pc.braintrust_job_lead(bt_job(1, "Python Engineer", expected_hours_per_week=35), self.NOW)
+        self.assertIsNone(lead_35)
+        self.assertEqual(why_35, "full-time employment")
+        for hours in (34, None, "40", True, False):
+            with self.subTest(hours=hours):
+                lead_, why = pc.braintrust_job_lead(bt_job(2, "Python Engineer", expected_hours_per_week=hours), self.NOW)
+                self.assertIsNone(why)
+                self.assertEqual(lead_["external_id"], "bt_2")
+        no_hours = bt_job(3, "Python Engineer")
+        del no_hours["expected_hours_per_week"]
+        self.assertIsNone(pc.braintrust_job_lead(no_hours, self.NOW)[1])
+
+        # Unknown or missing role is not a reason to skip; excluded roles are skipped without a language match.
+        for role in (None, {}, {"name": "Something New"}, {"name": "IT & System Admin"}):
+            with self.subTest(role=role):
+                self.assertIsNone(pc.braintrust_job_lead(bt_job(4, "Python Engineer", role=role), self.NOW)[1])
+        for excluded_role in (
+            "Design", "Marketing", "Content Creation", "Finance & Accounting",
+            "Healthcare & Medicine", "Legal", "Sales", "Recruitment & HR", "Project & Program Management",
+        ):
+            with self.subTest(excluded_role=excluded_role):
+                lead_, why = pc.braintrust_job_lead(bt_job(5, "Python Engineer", role={"name": excluded_role}), self.NOW)
+                self.assertIsNone(lead_)
+                self.assertEqual(why, "another profession")
+
+        # Main skills matching (AI and web) vs non-matching skills with a neutral title.
+        for skill, expected_label in (
+            ("Artificial Intelligence", "AI"),
+            ("Machine Learning", "AI"),
+            ("React", "Web"),
+            ("Next.js", "Web"),
+            ("TypeScript", "Web"),
+            ("JavaScript", "Web"),
+            ("Node.js", "Web"),
+        ):
+            with self.subTest(skill=skill):
+                lead_, why = pc.braintrust_job_lead(
+                    bt_job(6, "Senior Technical Consultant", role={"name": "Engineering"}, expected_hours_per_week=20,
+                           main_skills=[{"name": skill}]),
+                    self.NOW,
+                )
+                self.assertIsNone(why)
+                self.assertEqual(lead_["fit_note"], f"{expected_label}. Open to people everywhere.")
+
+        for non_skill in ("Linux", "Writing", "Life Sciences", "Electronics Engineering"):
+            with self.subTest(non_skill=non_skill):
+                lead_, why = pc.braintrust_job_lead(
+                    bt_job(7, "Senior Specialist - AI Training", role={"name": "Engineering"}, expected_hours_per_week=10,
+                           main_skills=[{"name": non_skill}]),
+                    self.NOW,
+                )
+                self.assertIsNone(lead_)
+                self.assertEqual(why, "another profession")
 
     def test_pay_texts_and_lowest_amounts(self):
         self.assertEqual(pc.braintrust_pay_text(bt_job(1, budget_minimum_usd="75.00", budget_maximum_usd="90.00", payment_type="hourly")),
@@ -1028,8 +1148,17 @@ class BraintrustInPush(PushCase):
             {"id": 13, "source": "braintrust", "external_id": "bt_19401", "status": "skipped", "title": "Skipped job", "seen_at": fresh},
             {"id": 14, "source": "mercor", "external_id": "m_1", "status": "new", "title": "Mercor job", "seen_at": fresh},
             {"id": 15, "source": "cinode", "external_id": "c_1", "status": "new", "title": "Fresh cinode", "seen_at": fresh},
+            {"id": 16, "source": "braintrust", "external_id": "bt_19326", "status": "new", "title": "Now skipped 40h PM", "seen_at": fresh},
+            {"id": 17, "source": "braintrust", "external_id": "bt_18177", "status": "new", "title": "Now skipped Design", "seen_at": fresh},
         ]})
-        opener = FakeBraintrustOpener({pc.BRAINTRUST_API_URL: bt_page(self._twenty_jobs())})
+        jobs = self._twenty_jobs()
+        jobs[-2] = bt_job(19326, "Sr Project Manager – Human Data & AI Training",
+                          role={"name": "Project & Program Management"}, expected_hours_per_week=40,
+                          main_skills=[{"name": "Project Manager"}, {"name": "Human Data"}], locations=[])
+        jobs[-1] = bt_job(18177, "Sr Product Designer (AI & Visual Design)",
+                          role={"name": "Design"}, expected_hours_per_week=20,
+                          main_skills=[{"name": "Product Design"}, {"name": "Visual Design"}, {"name": "Artificial Intelligence"}], locations=[])
+        opener = FakeBraintrustOpener({pc.BRAINTRUST_API_URL: bt_page(jobs)})
         with mock.patch.object(pc, "_BRAINTRUST_OPENER", opener):
             code, r = self.push({"leads": []}, "--local-jobs", "--jobs-dir", str(jobs_dir))
         self.assertEqual(code, 0)
@@ -1039,12 +1168,16 @@ class BraintrustInPush(PushCase):
         self.assertEqual({l["external_id"] for l in bt_posted}, {"bt_19303", "bt_18128", "bt_18226", "bt_18137"})
         self.assertEqual(r["local_jobs"]["skipped_lists"].get("braintrust"), "read directly from source")
         patches = [(q["path"], q["body"]) for q in self.api.requests if q["method"] == "PATCH"]
-        self.assertEqual(patches, [("/api/leads/11", {"status": "expired"})])
+        self.assertEqual(patches, [
+            ("/api/leads/11", {"status": "expired"}),
+            ("/api/leads/16", {"status": "expired"}),
+            ("/api/leads/17", {"status": "expired"}),
+        ])
         self.assertEqual(r["braintrust"]["read"], 20)
-        self.assertEqual(r["braintrust"]["open_to_norway"], 4)
+        self.assertEqual(r["braintrust"]["open_to_norway"], 6)
         self.assertEqual(r["braintrust"]["sent"], 4)
-        self.assertEqual(r["braintrust"]["expired"], 1)
-        self.assertEqual(r["report"]["braintrust"], {"read": 20, "open_to_norway": 4, "sent": 4, "expired": 1})
+        self.assertEqual(r["braintrust"]["expired"], 3)
+        self.assertEqual(r["report"]["braintrust"], {"read": 20, "open_to_norway": 6, "sent": 4, "expired": 3})
 
     def test_expiry_respects_per_run_limit(self):
         jobs_dir = self.dir / "jobs"

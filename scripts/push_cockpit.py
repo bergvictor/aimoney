@@ -292,8 +292,28 @@ BRAINTRUST_MAX_PAGES = 5
 BRAINTRUST_TIMEOUT = 20.0
 BRAINTRUST_MAX_BYTES = 3 * 1024 * 1024
 BRAINTRUST_MIN_JOBS = 20
+BRAINTRUST_MAX_HOURS = 35
 BRAINTRUST_UA = "job-list-reader/1.0"
 BRAINTRUST_WORLD_CUSTOM = frozenset({"anywhere", "worldwide", "global"})
+BRAINTRUST_OTHER_ROLES = frozenset({
+    "design",
+    "marketing",
+    "content creation",
+    "finance & accounting",
+    "healthcare & medicine",
+    "legal",
+    "sales",
+    "recruitment & hr",
+    "project & program management",
+})
+_BRAINTRUST_PURPOSE = re.compile(
+    r"\bai\s+(?:training|annotation|evaluations?|benchmarking|dataset\s+review)\b|\bhuman\s+data\b",
+    re.I,
+)
+_BRAINTRUST_EXTRA_SKILLS = {
+    "ai": re.compile(r"\bartificial\s+intelligence\b", re.I),
+    "web": re.compile(r"\bnext\.?js\b", re.I),
+}
 
 _FULL_TIME = re.compile(r"full[ _-]?time|permanent|unbefristet|festanst|fast stilling|\bfte\b", re.I)
 _CONTRACT = re.compile(r"contract|freelanc|part[ _-]?time|hourly|temporary|\bgig\b", re.I)
@@ -497,9 +517,9 @@ def _skills(title) -> list[str]:
     return [name for name, rx in _SKILLS.items() if rx.search(title)]
 
 
-def _job_fit(kind, source, title, lang):
+def _job_fit(kind, source, title, lang, skills=None):
     """Fit 1-10 from the title alone, capped at 9 so a 10 stays a human call."""
-    skills = _skills(title)
+    skills = _skills(title) if skills is None else list(skills)
     if kind == "labeling":
         fit = 6 + (2 if lang else 0) + (1 if _CODING.search(title) else 0)
     elif kind == "consulting":
@@ -510,7 +530,7 @@ def _job_fit(kind, source, title, lang):
     return min(9, fit), f"auto from the {source} list" + (f": {', '.join(matched)}" if matched else "")
 
 
-def job_lead(source, job, now):
+def job_lead(source, job, now, skills=None):
     """(lead, None) or (None, reason). The reason "closed or old" is not
     counted in the stats: most of every list is closed."""
     if not isinstance(job, dict) or job.get("status") != "open":
@@ -541,15 +561,16 @@ def job_lead(source, job, now):
     fixed_gig = job_type.strip().lower() in ("fixed_project", "per_task")
     if fixed_gig and pay.get("pay_usd", 0) < MIN_FIXED_PAY:
         return None, f"pay under USD {MIN_FIXED_PAY}"
+    matched_skills = _skills(title) if skills is None else list(skills)
     if _LABELING.search(title) or (_LANG_WORK.search(title) and lang):
         if _OTHER_LANG.search(title) and not lang:
             return None, "needs a language he does not list"
         if board and not _CONTRACT.search(job_type):
             return None, "job board role without a contract type"
         kind = "labeling"
-    elif source in CONSULTING_SOURCES and _skills(title):
+    elif source in CONSULTING_SOURCES and matched_skills:
         kind = "consulting"
-    elif source in GIG_SOURCES and _skills(title):
+    elif source in GIG_SOURCES and matched_skills:
         if not fixed_gig:
             if not pay.get("hourly_usd"):
                 return None, "gig without an hourly rate"
@@ -558,7 +579,7 @@ def job_lead(source, job, now):
         kind = "gig"
     else:
         return None, "not labeling, consulting or a skills match"
-    fit, note = _job_fit(kind, source, title, lang)
+    fit, note = _job_fit(kind, source, title, lang, skills=matched_skills)
     lead = {"source": source, "kind": kind, "external_id": one_line(job.get("id") or url)[:300],
             "title": title[:300], "url": url[:500], "pay_text": one_line(job.get("salary"))[:200],
             "fit": fit, "fit_note": note}
@@ -865,7 +886,49 @@ def braintrust_pay_text(job) -> tuple[str, str]:
     return amount, "freelance"
 
 
-def _braintrust_why(title: str, kind: str, lang: bool) -> str:
+def _braintrust_full_time_hours(job) -> bool:
+    hours = job.get("expected_hours_per_week") if isinstance(job, dict) else None
+    return (
+        isinstance(hours, (int, float))
+        and not isinstance(hours, bool)
+        and math.isfinite(hours)
+        and hours >= BRAINTRUST_MAX_HOURS
+    )
+
+
+def _braintrust_role_name(job) -> str:
+    role = job.get("role") if isinstance(job, dict) else None
+    if isinstance(role, dict) and isinstance(role.get("name"), str):
+        return one_line(role["name"]).lower()
+    return ""
+
+
+def _braintrust_skill_names(job) -> list[str]:
+    raw = job.get("main_skills") if isinstance(job, dict) else None
+    if not isinstance(raw, list):
+        return []
+    names = []
+    for item in raw:
+        if isinstance(item, dict) and isinstance(item.get("name"), str):
+            name = one_line(item["name"])
+            if name:
+                names.append(name)
+    return names
+
+
+def _braintrust_skills(title: str, skill_names: list[str]) -> list[str]:
+    # Strip purpose phrases like "AI Evaluation" and "Human Data" so they do
+    # not count as AI or data skills by themselves.
+    clean = _BRAINTRUST_PURPOSE.sub(" ", " | ".join([title, *skill_names]))
+    found = []
+    for name, rx in _SKILLS.items():
+        extra = _BRAINTRUST_EXTRA_SKILLS.get(name)
+        if rx.search(clean) or (extra and extra.search(clean)):
+            found.append(name)
+    return found
+
+
+def _braintrust_why(title: str, kind: str, lang: bool, skills: list[str]) -> str:
     parts = []
     if lang:
         low = title.lower()
@@ -875,7 +938,7 @@ def _braintrust_why(title: str, kind: str, lang: bool) -> str:
             parts.append("Russian")
         else:
             parts.append("Nordic language")
-    for name in _skills(title):
+    for name in skills:
         parts.append(_SKILL_LABELS[name])
     if not parts:
         parts.append("Labeling" if kind == "labeling" else "Freelance work")
@@ -897,13 +960,25 @@ def braintrust_job_lead(job, now, location_note: str | None = None):
     bt_job_type = one_line(job.get("job_type")).lower()
     if bt_job_type != "freelance":
         return None, "full-time employment" if bt_job_type == "direct_hire" else "not freelance"
+    if _braintrust_full_time_hours(job):
+        return None, "full-time employment"
     payment_type = one_line(job.get("payment_type")).lower()
     if payment_type in ("annual", "yearly", "salary", "monthly"):
         return None, "a salary, so employment"
+    title = one_line(job.get("title"))
+    if not title:
+        return None, "no title or https link"
+    lang = bool(_MY_LANG.search(title))
+    if _braintrust_role_name(job) in BRAINTRUST_OTHER_ROLES and not lang:
+        return None, "another profession"
+    bt_skills = _braintrust_skills(title, _braintrust_skill_names(job))
+    is_lang_labeling = lang and bool(_LABELING.search(title) or _LANG_WORK.search(title))
+    if not bt_skills and not is_lang_labeling:
+        return None, "another profession"
     pay_text, lead_job_type = braintrust_pay_text(job)
     mapped = {
         "id": f"bt_{jid}",
-        "title": one_line(job.get("title")),
+        "title": title,
         "url": f"https://app.usebraintrust.com/jobs/{jid}/",
         "salary": pay_text,
         "job_type": lead_job_type,
@@ -912,11 +987,10 @@ def braintrust_job_lead(job, now, location_note: str | None = None):
         "last_seen": iso_z(now),
         "full_time": False,
     }
-    lead, why = job_lead("braintrust", mapped, now)
+    lead, why = job_lead("braintrust", mapped, now, skills=bt_skills)
     if lead is None:
         return None, why
-    lang = bool(_MY_LANG.search(lead["title"]))
-    lead["fit_note"] = f"{_braintrust_why(lead['title'], lead['kind'], lang)}. {location_note}"
+    lead["fit_note"] = f"{_braintrust_why(lead['title'], lead['kind'], lang, bt_skills)}. {location_note}"
     return lead, None
 
 

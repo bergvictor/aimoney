@@ -143,7 +143,8 @@ runs the local job push with expiry. With `--local-jobs`, Braintrust is read
 directly from its public jobs list instead of the local job file so its country
 rule is kept. A freelance job counts only when its location list is empty,
 includes Norway, or allows Europe or worldwide work, with hourly pay from 25
-dollars or project and task pay from 300 dollars. After a complete read of at
+dollars or project and task pay from 300 dollars. Jobs of 35 hours a week or
+more and jobs in other trades are left out. After a complete read of at
 least 20 jobs, new Braintrust rows on the board that are no longer in the list
 leave the same day; if the read is incomplete, nothing is sent or expired for
 Braintrust and a warning is recorded. It writes `last-run.json` and a 200-line
